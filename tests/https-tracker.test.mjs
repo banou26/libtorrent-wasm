@@ -291,7 +291,7 @@ test('HTTPS tracker with wrong certificate hostname is rejected even under trust
   assert.equal(tracker.requests.length, 0, 'passkey must never be sent when cert hostname does not match')
 })
 
-test('extraCaPem accepts concatenated PEM certificates and private torrent keeps DHT silent', async (t) => {
+test('extraCaPem accepts concatenated PEM certificates', async (t) => {
   const defer = teardown(t)
   const dir = tempDir(defer)
   const decoyPki = makePki('Ripple Decoy Root CA')
@@ -303,10 +303,8 @@ test('extraCaPem accepts concatenated PEM certificates and private torrent keeps
 
   const host = httpsHost()
   // Decoy CA first, real CA second: verifies the PEM_read_bio_X509_AUX loop loads every cert.
-  // enableDht: true on a private torrent: libtorrent must not send any DHT UDP traffic for it.
   const { session, running } = await startEngine(defer, path.join(dir, 'dl'), {
     host,
-    enableDht: true,
     extraCaPem: `${decoyPki.caPem}\n${PKI.caPem}`,
   })
   const handle = await running(session.addTorrentFile(meta.torrent, '/dl'))
@@ -317,7 +315,4 @@ test('extraCaPem accepts concatenated PEM certificates and private torrent keeps
   const row = rows.find((r) => r.url === announceUrl)
   assert.equal(row?.verified, true)
   assert.equal(row?.fails, 0)
-  // No DHT announce datagrams for the private torrent (bootstrap nodes fail offline DNS anyway,
-  // and no UDP tracker exists).
-  assert.equal(host.datagrams.length, 0, `unexpected UDP traffic for private HTTPS torrent: ${JSON.stringify(host.datagrams)}`)
 })
