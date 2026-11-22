@@ -44,6 +44,8 @@ export interface SessionOptions {
    * the data, along with their latency and their variance.
    */
   enableDht?: boolean
+  /** Additional PEM-encoded CA certificate(s) trusted alongside the embedded root CA bundle for HTTPS trackers. */
+  extraCaPem?: string
   /**
    * Session-wide transfer ceilings in bytes per second, 0 or absent meaning no ceiling.
    *
@@ -612,6 +614,12 @@ export class Session {
     if (options.utpReceiveBufferBytes) mod._lt_set_utp_receive_buffer(options.utpReceiveBufferBytes)
     // before _lt_session_create, which is where the settings pack is built
     if (options.enableDht === false) mod._lt_set_dht(0)
+    if (options.extraCaPem) {
+      const ptr = mod.stringToNewUTF8(options.extraCaPem)
+      try { mod._lt_set_extra_ca_pem(ptr) } finally { mod._free(ptr) }
+    } else {
+      mod._lt_set_extra_ca_pem?.(0)
+    }
     if (options.rateLimits) {
       const { download, upload, limitLocalPeers } = options.rateLimits
       mod._lt_session_set_rate_limits(

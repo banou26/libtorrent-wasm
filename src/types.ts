@@ -14,6 +14,7 @@ export interface LtModule {
   _lt_set_utp_receive_buffer(bytes: number): void
   _lt_set_dht(on: number): void
   _lt_set_listen_port(port: number): void
+  _lt_set_extra_ca_pem(ptr: number): void
   _lt_session_create(): number
   /** 1, ending nothing, when called from inside _lt_session_tick. */
   _lt_session_destroy(): number

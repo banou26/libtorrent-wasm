@@ -48,11 +48,18 @@ list(FILTER LT_SOURCES EXCLUDE REGEX "/(mmap_storage|mmap_disk_io|file_view_pool
 #
 # Note: settings tested with `#if FOO` take 0/1 values; settings tested with
 # `#ifdef FOO` must be UNDEFINED (passing FOO=0 still triggers `#ifdef`).
-# That's why TORRENT_USE_OPENSSL/GNUTLS don't appear below - leaving them
-# undefined is exactly what we want.
+# OpenSSL is compiled into the Emscripten sysroot by the Dockerfile for HTTPS
+# tracker announces (and HTTPS web seeds). Peer SSL listeners stay disabled.
 set(LT_DEFS
   TORRENT_BUILDING_LIBRARY
   TORRENT_USE_I2P=0
+  TORRENT_USE_OPENSSL
+  TORRENT_USE_LIBCRYPTO
+  OPENSSL_NO_SSL2
+  OPENSSL_NO_SSL3
+  OPENSSL_NO_TLS1
+  OPENSSL_NO_TLS1_1
+  OPENSSL_NO_DTLS1
   BOOST_ASIO_DISABLE_EPOLL
   BOOST_ASIO_DISABLE_KQUEUE
   BOOST_ASIO_DISABLE_EVENTFD
@@ -104,6 +111,8 @@ if (BOOST_ROOT)
 endif()
 
 target_compile_definitions(libtorrent PRIVATE ${LT_DEFS})
+target_link_directories(libtorrent PRIVATE "$ENV{EMSDK}/upstream/emscripten/cache/sysroot/lib")
+target_link_libraries(libtorrent PRIVATE ssl crypto)
 
 target_compile_options(libtorrent PRIVATE
   -O3 -fwasm-exceptions
@@ -146,7 +155,7 @@ set(EM_LINK_FLAGS
   "-sMAXIMUM_MEMORY=2147483648"
 
   # Helpers used by library_fkn.js - make sure they survive dead-code elim.
-  "-sEXPORTED_FUNCTIONS=['_lt_set_log','_lt_set_utp_receive_buffer','_lt_set_dht','_lt_set_listen_port','_lt_session_create','_lt_session_set_rate_limits','_lt_session_destroy','_lt_session_tick','_lt_session_pump_alerts','_lt_alerts_size','_lt_alerts_data','_lt_alerts_clear','_lt_session_add_magnet','_lt_session_add_torrent_file','_lt_session_add_torrent_with_resume','_lt_session_remove_torrent','_lt_session_remove_torrent_ex','_lt_torrent_pause','_lt_torrent_resume','_lt_torrent_force_recheck','_lt_torrent_save_resume_data','_lt_torrent_status','_lt_torrent_post_status','_lt_torrent_post_peers','_lt_torrent_post_trackers','_lt_torrent_add_tracker','_lt_torrent_piece_availability','_lt_session_dht_nodes','_lt_torrent_infohash','_lt_torrent_infohash_v2','_lt_torrent_private','_lt_torrent_ws_trackers','_lt_torrent_set_sequential','_lt_torrent_set_flags','_lt_torrent_add_channel_peer','_lt_torrent_force_reannounce','_lt_torrent_queue_position','_lt_torrent_set_upload_limit','_lt_torrent_set_download_limit','_lt_torrent_read_piece','_lt_torrent_set_piece_deadline','_lt_torrent_clear_piece_deadlines','_lt_torrent_reset_piece_deadline','_lt_torrent_prioritize_pieces','_lt_torrent_prioritize_piece_list','_lt_torrent_prioritize_files','_lt_torrent_set_file_priority','_lt_torrent_cancel_piece_requests','_lt_torrent_forget_pieces','_lt_session_cut_utp_peers','_lt_session_redial_cut_peers','_lt_disk_complete_read','_lt_disk_complete_write','_lt_disk_complete_simple','_lt_disk_complete_status','_lt_disk_complete_move','_lt_disk_complete_delete','_lt_disk_complete_rename','_lt_dns_complete','_lt_diag_tick_count','_lt_diag_total_handlers','_lt_diag_open_tcp','_lt_diag_open_udp','_lt_diag_force_reopen','_lt_diag_listen_full','_lt_diag_parse_interfaces','_malloc','_free']"
+  "-sEXPORTED_FUNCTIONS=['_lt_set_log','_lt_set_utp_receive_buffer','_lt_set_dht','_lt_set_listen_port','_lt_set_extra_ca_pem','_lt_session_create','_lt_session_set_rate_limits','_lt_session_destroy','_lt_session_tick','_lt_session_pump_alerts','_lt_alerts_size','_lt_alerts_data','_lt_alerts_clear','_lt_session_add_magnet','_lt_session_add_torrent_file','_lt_session_add_torrent_with_resume','_lt_session_remove_torrent','_lt_session_remove_torrent_ex','_lt_torrent_pause','_lt_torrent_resume','_lt_torrent_force_recheck','_lt_torrent_save_resume_data','_lt_torrent_status','_lt_torrent_post_status','_lt_torrent_post_peers','_lt_torrent_post_trackers','_lt_torrent_add_tracker','_lt_torrent_piece_availability','_lt_session_dht_nodes','_lt_torrent_infohash','_lt_torrent_infohash_v2','_lt_torrent_private','_lt_torrent_ws_trackers','_lt_torrent_set_sequential','_lt_torrent_set_flags','_lt_torrent_add_channel_peer','_lt_torrent_force_reannounce','_lt_torrent_queue_position','_lt_torrent_set_upload_limit','_lt_torrent_set_download_limit','_lt_torrent_read_piece','_lt_torrent_set_piece_deadline','_lt_torrent_clear_piece_deadlines','_lt_torrent_reset_piece_deadline','_lt_torrent_prioritize_pieces','_lt_torrent_prioritize_piece_list','_lt_torrent_prioritize_files','_lt_torrent_set_file_priority','_lt_torrent_cancel_piece_requests','_lt_torrent_forget_pieces','_lt_session_cut_utp_peers','_lt_session_redial_cut_peers','_lt_disk_complete_read','_lt_disk_complete_write','_lt_disk_complete_simple','_lt_disk_complete_status','_lt_disk_complete_move','_lt_disk_complete_delete','_lt_disk_complete_rename','_lt_dns_complete','_lt_diag_tick_count','_lt_diag_total_handlers','_lt_diag_open_tcp','_lt_diag_open_udp','_lt_diag_force_reopen','_lt_diag_listen_full','_lt_diag_parse_interfaces','_malloc','_free']"
   "-sEXPORTED_RUNTIME_METHODS=['HEAPU8','HEAP32','HEAPU32','HEAP16','HEAPU16','UTF8ToString','stringToNewUTF8','lengthBytesUTF8']"
 
   # Our JS library: socket syscalls + disk bridge.

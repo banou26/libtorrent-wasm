@@ -586,6 +586,15 @@ LT_API void lt_set_dht(int on) {
   g_dht_enabled = on != 0;
 }
 
+namespace libtorrent { namespace aux { std::string extra_ca_pem; } }
+
+// Optional extra PEM trust anchors appended to the embedded Mozilla CA bundle at session creation.
+// Primarily for local HTTPS tracker tests and private CAs; pass empty/null to clear.
+LT_API void lt_set_extra_ca_pem(char const* pem) {
+  if (pem && pem[0] != '\0') lt::aux::extra_ca_pem.assign(pem);
+  else lt::aux::extra_ca_pem.clear();
+}
+
 // Session-wide transfer ceilings, in bytes per second, 0 meaning no ceiling. These are the whole
 // session's share rather than one torrent's: libtorrent enforces them through the global peer class,
 // so a per-torrent limit set alongside one of these narrows that torrent further and neither
@@ -676,6 +685,8 @@ LT_API int lt_session_create() {
   sp.set_bool(lt::settings_pack::enable_upnp, false);
   sp.set_bool(lt::settings_pack::enable_natpmp, false);
   sp.set_bool(lt::settings_pack::enable_lsd, false);
+  // Explicitly assert HTTPS tracker certificate validation so update_validate_https() runs on start.
+  sp.set_bool(lt::settings_pack::validate_https_trackers, true);
   sp.set_int(lt::settings_pack::send_buffer_watermark, 5 * 1024 * 1024);
   sp.set_int(lt::settings_pack::send_buffer_low_watermark, 512 * 1024);
   sp.set_int(lt::settings_pack::send_buffer_watermark_factor, 150);
