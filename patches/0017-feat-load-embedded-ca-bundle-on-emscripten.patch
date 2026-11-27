@@ -1,8 +1,8 @@
 diff --git a/src/session_impl.cpp b/src/session_impl.cpp
-index 41f88464e..d9256ce63 100644
+index 41f88464e..a9c3b8e1f 100644
 --- a/src/session_impl.cpp
 +++ b/src/session_impl.cpp
-@@ -167,6 +167,14 @@ namespace {
+@@ -167,6 +167,20 @@ namespace {
  #ifdef TORRENT_WINDOWS
  #include <wincrypt.h>
  #endif
@@ -12,37 +12,59 @@ index 41f88464e..d9256ce63 100644
 +#include <openssl/err.h>
 +#include <openssl/pem.h>
 +#include <openssl/x509.h>
-+namespace libtorrent { namespace aux { extern std::string extra_ca_pem; } }
++#include <openssl/x509_vfy.h>
++namespace libtorrent { namespace aux {
++extern std::string extra_ca_pem;
++extern int embedded_ca_cert_count;
++extern int extra_ca_cert_count;
++extern int ssl_store_cert_count;
++} }
 +#endif
  #endif // TORRENT_USE_OPENSSL
  
  #ifdef TORRENT_WINDOWS
-@@ -639,6 +647,30 @@ bool ssl_server_name_callback(ssl::stream_handle_type stream_handle, std::string
+@@ -639,6 +653,46 @@ bool ssl_server_name_callback(ssl::stream_handle_type stream_handle, std::string
  		SSL_CTX* ssl_ctx = m_ssl_ctx.native_handle();
  		SSL_CTX_set_cert_store(ssl_ctx, store);
  #endif
 +#if defined __EMSCRIPTEN__ && defined TORRENT_USE_OPENSSL
++		aux::embedded_ca_cert_count = 0;
++		aux::extra_ca_cert_count = 0;
++		aux::ssl_store_cert_count = 0;
 +		X509_STORE* store = X509_STORE_new();
 +		if (store)
 +		{
-+			auto const load_pem = [&](void const* data, int len) {
-+				if (!data || len <= 0) return;
++			auto const load_pem = [&](void const* data, int len) -> int {
++				if (!data || len <= 0) return 0;
 +				BIO* bio = BIO_new_mem_buf(data, len);
-+				if (!bio) return;
++				if (!bio) return 0;
++				int added = 0;
 +				while (X509* x509 = PEM_read_bio_X509_AUX(bio, nullptr, nullptr, nullptr))
 +				{
-+					X509_STORE_add_cert(store, x509);
++					if (X509_STORE_add_cert(store, x509) == 1) ++added;
 +					X509_free(x509);
 +				}
 +				ERR_clear_error();
 +				BIO_free(bio);
++				return added;
 +			};
-+			load_pem(FKN_CA_BUNDLE_PEM, static_cast<int>(FKN_CA_BUNDLE_PEM_LEN));
-+			if (!aux::extra_ca_pem.empty())
-+			{
-+				load_pem(aux::extra_ca_pem.data(), static_cast<int>(aux::extra_ca_pem.size()));
-+			}
++			aux::embedded_ca_cert_count = load_pem(FKN_CA_BUNDLE_PEM, static_cast<int>(FKN_CA_BUNDLE_PEM_LEN));
++			aux::extra_ca_cert_count = aux::extra_ca_pem.empty()
++				? 0
++				: load_pem(aux::extra_ca_pem.data(), static_cast<int>(aux::extra_ca_pem.size()));
 +			SSL_CTX_set_cert_store(m_ssl_ctx.native_handle(), store);
++			if (X509_STORE* active_store = SSL_CTX_get_cert_store(m_ssl_ctx.native_handle()))
++			{
++				STACK_OF(X509_OBJECT)* objs = X509_STORE_get0_objects(active_store);
++				int const n = objs ? sk_X509_OBJECT_num(objs) : 0;
++				int count = 0;
++				for (int i = 0; i < n; ++i)
++				{
++					X509_OBJECT* obj = sk_X509_OBJECT_value(objs, i);
++					if (obj && X509_OBJECT_get_type(obj) == X509_LU_X509) ++count;
++				}
++				aux::ssl_store_cert_count = count;
++			}
 +		}
 +#endif
  #ifdef __APPLE__

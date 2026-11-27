@@ -586,7 +586,12 @@ LT_API void lt_set_dht(int on) {
   g_dht_enabled = on != 0;
 }
 
-namespace libtorrent { namespace aux { std::string extra_ca_pem; } }
+namespace libtorrent { namespace aux {
+std::string extra_ca_pem;
+int embedded_ca_cert_count = 0;
+int extra_ca_cert_count = 0;
+int ssl_store_cert_count = 0;
+} }
 
 // Optional extra PEM trust anchors appended to the embedded Mozilla CA bundle at session creation.
 // Primarily for local HTTPS tracker tests and private CAs; pass empty/null to clear.
@@ -676,6 +681,10 @@ LT_API void lt_set_listen_port(int port) {
 LT_API int lt_session_create() {
   if (g_session) return -1;
 
+  lt::aux::embedded_ca_cert_count = 0;
+  lt::aux::extra_ca_cert_count = 0;
+  lt::aux::ssl_store_cert_count = 0;
+
   g_session = new session_state();
   g_session->ioc = std::make_unique<lt::io_context>();
 
@@ -685,7 +694,7 @@ LT_API int lt_session_create() {
   sp.set_bool(lt::settings_pack::enable_upnp, false);
   sp.set_bool(lt::settings_pack::enable_natpmp, false);
   sp.set_bool(lt::settings_pack::enable_lsd, false);
-  // Explicitly assert HTTPS tracker certificate validation so update_validate_https() runs on start.
+  // Keep HTTPS tracker certificate validation explicitly enabled (matches libtorrent's default; run_all_updates() already calls update_validate_https() on start).
   sp.set_bool(lt::settings_pack::validate_https_trackers, true);
   sp.set_int(lt::settings_pack::send_buffer_watermark, 5 * 1024 * 1024);
   sp.set_int(lt::settings_pack::send_buffer_low_watermark, 512 * 1024);
@@ -788,6 +797,9 @@ LT_API int lt_session_destroy() {
   g_pending_alerts.data.clear();
   delete g_session;
   g_session = nullptr;
+  lt::aux::embedded_ca_cert_count = 0;
+  lt::aux::extra_ca_cert_count = 0;
+  lt::aux::ssl_store_cert_count = 0;
   return 0;
 }
 
@@ -890,6 +902,10 @@ LT_API int lt_diag_parse_interfaces(char const* str) {
   }
   return static_cast<int>(ifaces.size());
 }
+
+LT_API int lt_diag_embedded_ca_count() { return g_session ? lt::aux::embedded_ca_cert_count : 0; }
+LT_API int lt_diag_extra_ca_count() { return g_session ? lt::aux::extra_ca_cert_count : 0; }
+LT_API int lt_diag_ssl_store_ca_count() { return g_session ? lt::aux::ssl_store_cert_count : 0; }
 
 extern "C" void js_schedule_tick();
 

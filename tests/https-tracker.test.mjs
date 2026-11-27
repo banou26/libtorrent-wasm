@@ -254,8 +254,12 @@ test('HTTPS tracker with untrusted certificate is rejected before sending passke
   const meta = makePrivateTorrent(dir, announceUrl)
 
   const host = httpsHost()
-  // No extraCaPem: only the embedded Mozilla/Debian root bundle is trusted.
+  // No extraCaPem: only the embedded Mozilla root bundle is trusted.
   const { session, running } = await startEngine(defer, path.join(dir, 'dl'), { host })
+  const embedded = session.mod._lt_diag_embedded_ca_count()
+  assert.ok(embedded >= 100, `expected embedded Mozilla CA bundle to load >=100 certs, got ${embedded}`)
+  assert.equal(session.mod._lt_diag_extra_ca_count(), 0)
+  assert.equal(session.mod._lt_diag_ssl_store_ca_count(), embedded)
   const handle = await running(session.addTorrentFile(meta.torrent, '/dl'))
 
   const rows = await rowsWhen(session, handle, (list) => list.some((r) => r.url === announceUrl && r.fails > 0))
@@ -307,6 +311,10 @@ test('extraCaPem accepts concatenated PEM certificates', async (t) => {
     host,
     extraCaPem: `${decoyPki.caPem}\n${PKI.caPem}`,
   })
+  const embedded = session.mod._lt_diag_embedded_ca_count()
+  assert.ok(embedded >= 100, `expected >=100 embedded certs, got ${embedded}`)
+  assert.equal(session.mod._lt_diag_extra_ca_count(), 2)
+  assert.equal(session.mod._lt_diag_ssl_store_ca_count(), embedded + 2)
   const handle = await running(session.addTorrentFile(meta.torrent, '/dl'))
   assert.equal(session.isPrivate(handle), true)
 
@@ -315,4 +323,19 @@ test('extraCaPem accepts concatenated PEM certificates', async (t) => {
   const row = rows.find((r) => r.url === announceUrl)
   assert.equal(row?.verified, true)
   assert.equal(row?.fails, 0)
+})
+
+test('embedded CA bundle loads root certificates into session SSL_CTX without extraCaPem', async (t) => {
+  const defer = teardown(t)
+  const dir = tempDir(defer)
+  const host = httpsHost()
+
+  const { session } = await startEngine(defer, path.join(dir, 'dl'), { host })
+  const embedded = session.mod._lt_diag_embedded_ca_count()
+  const extra = session.mod._lt_diag_extra_ca_count()
+  const store = session.mod._lt_diag_ssl_store_ca_count()
+
+  assert.ok(embedded >= 100, `expected embedded CA bundle to load >=100 certs, got ${embedded}`)
+  assert.equal(extra, 0)
+  assert.equal(store, embedded)
 })
