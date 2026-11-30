@@ -19,6 +19,7 @@ const source = readFileSync(join(here, '..', 'src', 'library_fkn.js'), 'utf8')
 const REFUSALS = {
   'the broker form': () => new Error('webvpn: listening needs a signed-in account'),
   'a WebVpnError with code 5': () => Object.assign(new Error('refused'), { name: 'WebVpnError', code: 5 }),
+  'the AUTH_REQUIRED code': () => Object.assign(new Error('refused'), { code: 'AUTH_REQUIRED' }),
 }
 const broker = REFUSALS['the broker form']
 
@@ -47,6 +48,7 @@ const loadShim = (host) => {
 /**
  * A relay answering each listen 30 ms on: with `refusal()` while the session is not signed in, then with a closed
  * session while `away`, as a port clash on a port in `taken`, and otherwise granted, a new number for a listen(0).
+ * Its close() emits 'close' on a microtask, as @webvpn/net's (and Node's) does for a server whose listen failed.
  */
 const makeRelay = (refusal) => {
   const relay = { signedIn: false, away: false, taken: new Set(), listens: [], nextEphemeral: 45678 }
@@ -61,7 +63,7 @@ const makeRelay = (refusal) => {
         else { srv.granted = port || relay.nextEphemeral++; srv.emit('listening') }
       }, 30)
     }
-    srv.close = () => {}
+    srv.close = () => { queueMicrotask(() => srv.emit('close')) }
     srv.address = () => srv.granted == null ? null : { address: '0.0.0.0', port: srv.granted, family: 'IPv4' }
     return srv
   }
@@ -86,9 +88,15 @@ const health = (FKN) => {
 const WAITING = { up: false, healing: false, authRequired: true }
 
 // in steps, because a mocked tick runs only the timers due when it started: one set by a timer that
-// fired during it waits for the next tick
+// fired during it waits for the next tick; and with a real event loop turn after each, so that a
+// server's deferred 'close' lands between them as it would
 const STEP = 10
-const advance = (t, ms) => { for (let i = 0; i < ms / STEP; i++) t.mock.timers.tick(STEP) }
+const advance = async (t, ms) => {
+  for (let i = 0; i < ms / STEP; i++) {
+    t.mock.timers.tick(STEP)
+    await new Promise(setImmediate)
+  }
+}
 
 const rig = async (t, refusal, prebound) => {
   const relay = makeRelay(refusal)
@@ -102,18 +110,18 @@ for (const [form, refusal] of Object.entries(REFUSALS)) {
   test(`a listen refused for want of an account (${form}) waits AUTH_RETRY_MS instead of reopening`, async (t) => {
     const { FKN, library, relay, warns } = await rig(t, refusal)
     listenFd(FKN, library)
-    advance(t, 30)
+    await advance(t, 30)
     assert.deepEqual(health(FKN), WAITING)
 
     // the reopen ladder would have asked again 250 ms, 1.25 s and 3.25 s on, and every 2 s after that
-    advance(t, FKN.AUTH_RETRY_MS - STEP)
+    await advance(t, FKN.AUTH_RETRY_MS - STEP)
     assert.equal(relay.listens.length, 1, `asked ${relay.listens.length} times within AUTH_RETRY_MS`)
     assert.deepEqual(health(FKN), WAITING)
 
-    advance(t, STEP + 30)
+    await advance(t, STEP + 30)
     assert.deepEqual(relay.listens.map((l) => l.port), [0, 0], 'no re-ask at AUTH_RETRY_MS, or one naming a port with no reservation')
     assert.deepEqual(health(FKN), WAITING)
-    advance(t, FKN.AUTH_RETRY_MS)
+    await advance(t, FKN.AUTH_RETRY_MS)
     assert.equal(relay.listens.length, 3)
     assert.equal(warns.length, 1, `logged ${warns.length} lines`)
   })
@@ -125,12 +133,12 @@ test('with the reservation refused, the listener asks nothing at startup and nam
   assert.deepEqual(relay.listens, [], 'asked at startup although the reservation was refused')
   assert.deepEqual(health(FKN), WAITING)
 
-  advance(t, FKN.AUTH_RETRY_MS + 30)
+  await advance(t, FKN.AUTH_RETRY_MS + 30)
   assert.deepEqual(relay.listens.map((l) => l.port), [PORT])
   assert.deepEqual(health(FKN), WAITING)
 
   relay.signedIn = true
-  advance(t, FKN.AUTH_RETRY_MS + 30)
+  await advance(t, FKN.AUTH_RETRY_MS + 30)
   assert.deepEqual(relay.listens.map((l) => l.port), [PORT, PORT])
   assert.deepEqual(health(FKN), { up: true, healing: false, authRequired: false })
   assert.equal(FKN.listeners()[0].port, PORT)
@@ -141,7 +149,7 @@ test('a re-ask refused its named port for another reason asks for any port at on
   listenFd(FKN, library, PORT)
   relay.signedIn = true
   relay.taken.add(PORT)
-  advance(t, FKN.AUTH_RETRY_MS + 100)
+  await advance(t, FKN.AUTH_RETRY_MS + 100)
   assert.deepEqual(relay.listens.map((l) => l.port), [PORT, 0])
   assert.ok(relay.listens[1].at - relay.listens[0].at <= 30 + STEP, 'any port was not asked for right after the refusal')
   assert.deepEqual(health(FKN), { up: true, healing: false, authRequired: false })
@@ -153,12 +161,12 @@ test('from the any-port ask on, a failure that is not the account refusal takes 
   listenFd(FKN, library, PORT)
   relay.signedIn = true
   relay.away = true
-  advance(t, FKN.AUTH_RETRY_MS + 30 + 30)
+  await advance(t, FKN.AUTH_RETRY_MS + 30 + 30)
   assert.deepEqual(relay.listens.map((l) => l.port), [PORT, 0])
   assert.deepEqual(health(FKN), { up: false, healing: true, authRequired: false })
 
   relay.away = false
-  advance(t, FKN.LISTEN_REOPEN_DELAYS[0] + 30)
+  await advance(t, FKN.LISTEN_REOPEN_DELAYS[0] + 30)
   assert.equal(relay.listens.length, 3)
   assert.deepEqual(health(FKN), { up: true, healing: false, authRequired: false })
 })
@@ -167,9 +175,9 @@ for (const message of ['WebVPN session closed', 'Address already in use (os erro
   test(`control: a listen refused with "${message}" still takes the 250, 1000, 2000 ms ladder`, async (t) => {
     const { FKN, library, relay } = await rig(t, () => new Error(message))
     listenFd(FKN, library)
-    advance(t, 30)
+    await advance(t, 30)
     assert.deepEqual(health(FKN), { up: false, healing: true, authRequired: false })
-    advance(t, 250 + 1000 + 2000 + 2000 + 4 * 30)
+    await advance(t, 250 + 1000 + 2000 + 2000 + 4 * 30)
     const gaps = relay.listens.slice(1).map((l, i) => l.at - relay.listens[i].at - 30)
     assert.deepEqual(gaps, [250, 1000, 2000, 2000])
   })

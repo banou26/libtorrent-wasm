@@ -138,6 +138,7 @@ test('a refused TCP bind draws a fresh pair rather than giving up', async () => 
 for (const [form, refusal] of [
   ['the broker form', () => new Error('webvpn: listening needs a signed-in account')],
   ['a WebVpnError with code 5', () => Object.assign(new Error('refused'), { name: 'WebVpnError', code: 5 })],
+  ['the AUTH_REQUIRED code', () => Object.assign(new Error('refused'), { code: 'AUTH_REQUIRED' })],
 ]) {
   test(`a TCP listen refused for want of an account (${form}) keeps the UDP half without redrawing`, async () => {
     const udps = []

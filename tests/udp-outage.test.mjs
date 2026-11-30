@@ -67,7 +67,7 @@ test('a listen refused for want of an account waits rather than being asked ever
   const tcp = r.listeners.find((l) => l.transport === 'tcp')
   assert.deepEqual(tcp && [tcp.up, tcp.healing, tcp.authRequired], [false, false, true], JSON.stringify(r.listeners))
   // the reservation's one ask, where it used to draw 4 pairs and the reopen ladder asked every 2 s
-  assert.ok(r.listens <= 2, `${r.listens} listens in 6 s`)
+  assert.equal(r.listens, 1, `${r.listens} listens in 6 s`)
 })
 
 test('a uTP dial waiting on a socket being replaced does not spin', async () => {
