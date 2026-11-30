@@ -17,10 +17,12 @@ const loopback = (address) => typeof address === 'string' && address.startsWith(
 const refused = (emitter, what) => setTimeout(() => emitter.emit('error', new Error(`relay away, no ${what}`)), REFUSED_AFTER_MS)
 
 /**
- * `drop()` takes the relay away, `restore({ portsTaken })` brings it back, with every port its
- * sockets held at the drop taken by somebody else when `portsTaken` is set. `close()` ends the
- * blockers. `binds` records every bind and listen asked of it, and `onSend(bytes, address, port)`,
- * when set, sees every datagram that leaves.
+ * `drop()` takes the relay away, `restore({ portsTaken, portsGone })` brings it back, with every
+ * port its sockets held at the drop taken by somebody else when `portsTaken` is set, or refused
+ * with the text `portsGone` names, as a WebVpnError the way @fkn/lib's broker hands it on, as a
+ * replaced tunnel refuses its predecessor's ports. `close()` ends the blockers. `binds` records
+ * every bind and listen asked of it, and `onSend(bytes, address, port)`, when set, sees every
+ * datagram that leaves.
  */
 export const createRelayHost = () => {
   let up = true
@@ -29,6 +31,13 @@ export const createRelayHost = () => {
   const heldAtDrop = []
   const blockers = []
   const binds = []
+  let gone = null
+  const goneRefusal = (emitter, port) => {
+    if (!gone?.ports.has(port)) return false
+    const err = Object.assign(new Error(gone.text), { name: 'WebVpnError' })
+    setTimeout(() => emitter.emit('error', err), REFUSED_AFTER_MS)
+    return true
+  }
   const t0 = performance.now()
   const at = () => Math.round(performance.now() - t0)
 
@@ -38,6 +47,7 @@ export const createRelayHost = () => {
     bind(port = 0) {
       binds.push({ at: at(), transport: 'udp', port, up })
       if (!up) { refused(this, 'udp socket'); return this }
+      if (goneRefusal(this, port)) return this
       const real = dgram.createSocket('udp4')
       this.real = real
       real.on('message', (msg, rinfo) => { if (this.real === real) this.emit('message', msg, rinfo) })
@@ -89,6 +99,7 @@ export const createRelayHost = () => {
     listen(port = 0) {
       binds.push({ at: at(), transport: 'tcp', port, up })
       if (!up) { refused(this, 'tcp listener'); return this }
+      if (goneRefusal(this, port)) return this
       const real = net.createServer()
       this.real = real
       real.on('connection', (sock) => {
@@ -159,7 +170,8 @@ export const createRelayHost = () => {
       heldAtDrop.length = 0
       for (const end of [...open]) end()
     },
-    async restore({ portsTaken = false } = {}) {
+    async restore({ portsTaken = false, portsGone = null } = {}) {
+      if (portsGone) gone = { text: portsGone, ports: new Set(heldAtDrop.map((h) => h.port)) }
       if (portsTaken) {
         for (const { transport, port } of heldAtDrop) {
           const blocker = transport === 'udp' ? dgram.createSocket('udp4') : net.createServer()

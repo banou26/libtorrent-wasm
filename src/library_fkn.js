@@ -73,6 +73,7 @@ addToLibrary({
         FKN._mc = null
       }
       FKN.pendingTick = false
+      clearTimeout(FKN.announceTimer)
       // closeFd deletes as it goes, so iterate a copy
       for (const fd of [...FKN.fds.keys()]) FKN.closeFd(fd)
       FKN.initialized = false
@@ -94,14 +95,12 @@ addToLibrary({
     /**
      * What the engine is holding open RIGHT NOW, one entry per receiving socket.
      *
-     * The announced port is snapshotted once, at startup, and libtorrent cannot be told it moved
-     * (session_impl.cpp:1790 reads local_endpoint between bind and listen and never refreshes it).
-     * So the number a caller reports as "your inbound port" stays true only for as long as these
-     * sockets keep holding it, and after a dropped tunnel it can be a port nobody is bound to while
-     * still being the number every tracker, PEX peer and DHT node has been given. Both reopens ask
-     * for that number again for exactly that reason, and only when somebody else holds it past
-     * KEEP_PORT_MS do they take whatever is free, which heals the socket while leaving the announce
-     * wrong.
+     * The number every tracker, PEX peer and DHT node has been given is `announced`, and it stays
+     * true only for as long as these sockets keep holding it: after a dropped tunnel it can be a port
+     * nobody is bound to. Both reopens ask for it again, and take whatever is free only once the
+     * relay says it can never be had on this session (portGone) or somebody else holds it past
+     * KEEP_PORT_MS. A udp socket that heals on another number moves the announce with it (announce);
+     * a listener that does is left on a number nobody dials.
      *
      * Reading this is what lets a caller tell those apart instead of showing a dead port with
      * confidence. It is a snapshot: nothing here is retained, and the fd table is the only source.
@@ -254,9 +253,7 @@ addToLibrary({
         // a healed acceptor starts its backoff over, so a later drop is not punished for this one
         st.listenReopenAttempts = 0
         st.outageAt = null
-        // getsockname answers from here, so it has to name the port that is really held; libtorrent
-        // snapshotted the original at startup and cannot be told, which is why the reopen asks for
-        // the first one again
+        // getsockname answers from here, so it has to name the port that is really held
         try {
           const a = server.address()
           if (a) { st.localAddr = a.address; st.localPort = a.port; st.localFamily = a.family }
@@ -270,22 +267,77 @@ addToLibrary({
     LISTEN_REOPEN_DELAYS: [250, 1000, 2000],
 
     /**
-     * How long an outage may last while a reopen asks for nothing but the port the fd first held,
-     * which is the one trackers, PEX, the DHT and the readout know. A relay that restarted frees it at
-     * once; one that lost our connection holds it for the old session until that session times out.
-     * Past this a refused bind to it is followed at once by one to any free port, since the number may
-     * be somebody else's by then and a socket on the wrong port still beats none, while a relay that
+     * How long an outage may last while a reopen asks for nothing but the announced port, the one
+     * trackers, PEX, the DHT and the readout know. A relay that restarted frees it at once; one that
+     * lost our connection holds it for the old session until that session times out. Past this a
+     * refused bind to it is followed at once by one to any free port, since the number may be
+     * somebody else's by then and a socket on the wrong port still beats none, while a relay that
      * comes back with it free still hands it back.
      */
     KEEP_PORT_MS: 60000,
 
-    // the port a reopen's bind asks for; past KEEP_PORT_MS, `anyPortNext` marks a bind to the home
-    // port whose refusal is followed at once by one to any port
+    // The port trackers and the DHT are given: the reservation's, or the udp fd's first, and from then
+    // the one it heals on (announce). The udp fd drives it, as reserve() anchors the announce on UDP.
+    announced: 0,
+
+    // The port a reopen asks for: the announced one, or a listener's own first before there is one.
+    // `anyPortNext` marks an ask whose refusal is followed at once by one for any port: past
+    // KEEP_PORT_MS, and from the start for a listener that held another number.
     keepPort(st) {
-      if (!st.homePort) return 0
-      if (Date.now() - st.outageAt < FKN.KEEP_PORT_MS) return st.homePort
-      st.anyPortNext = !st.anyPortNext
-      return st.anyPortNext ? st.homePort : 0
+      const home = FKN.announced || st.homePort
+      if (st.anyPortNext || !home) { st.anyPortNext = false; return 0 }
+      if (st.localPort === home && Date.now() - st.outageAt < FKN.KEEP_PORT_MS) return home
+      st.anyPortNext = true
+      return home
+    },
+
+    /**
+     * Whether a bind or listen refusal says the port it named can never be granted on this session,
+     * so the next ask takes any port at once. Only an error's name and message cross @fkn/lib's
+     * broker, so the texts are matched as written by @webvpn/client's stack
+     * (packages/client/src/stack), webvpn-server's tunnel ports (crates/webvpn-server/src/tunnel.rs),
+     * FKN's relay (horionsoftware/webvpn src/limits.rs) and the kernel's EADDRNOTAVAIL; a direct
+     * @webvpn/net or @webvpn/dgram host keeps Node's code. A port held by the old session reads
+     * 'Address already in use (os error 98)' or 'the local address is taken', and is kept instead.
+     */
+    portGone(err) {
+      const m = String(err?.message)
+      return FKN.PORT_GONE.includes(m) || m.startsWith('Cannot assign requested address')
+        || err?.code === 'EADDRNOTAVAIL' || err?.code === 'EACCES'
+    },
+    PORT_GONE: [
+      'the port is not a public port of the tunnel',
+      "the port is one of the relay's IP tunnels'",
+      'requested port is reserved for node services',
+      'requested port is below the minimum bindable port',
+      'the tunnel has no such local address',
+    ],
+
+    // a failure that starts an outage, or one inside it
+    outage(st, err) {
+      if (st.outageAt == null) { st.outageAt = Date.now(); st.anyPortNext = false }
+      if (FKN.portGone(err)) st.anyPortNext = true
+    },
+
+    // A reopen never names st.localAddr: on a tunnel that is the relay's public address, or the
+    // tunnel's own for a private udp port, and either is refused for good once the tunnel is replaced.
+    wildcard(st) { return st.family === 'IPv6' ? '::' : '0.0.0.0' },
+
+    /**
+     * When a move is announced again. A forced announce is lost on a tracker with one in flight,
+     * whose reply sets the next announce a whole interval away (torrent::tracker_response), and a
+     * tracker has 30 s to answer (tracker_completion_timeout).
+     */
+    ANNOUNCE_AGAIN_MS: 30000,
+    announceTimer: null,
+
+    // the udp fd healed on `port`, not the announced one: trackers and the DHT are told now, and again
+    announce(port) {
+      FKN.announced = port
+      const tell = () => { Module._lt_session_set_external_port?.(port); FKN.scheduleTick() }
+      clearTimeout(FKN.announceTimer)
+      FKN.announceTimer = setTimeout(tell, FKN.ANNOUNCE_AGAIN_MS)
+      tell()
     },
 
     // the delay before a reopen, logged only while it is still growing: past that the relay is simply
@@ -304,15 +356,15 @@ addToLibrary({
      * itself through reopenUdp, but a listening fd had no equivalent, so libtorrent kept announcing
      * a port nothing was bound to any more and every peer that tried to dial in reached nothing.
      *
-     * The port is reclaimed by name on purpose, unlike an ordinary bind: trackers, PEX and the DHT
-     * have already published this number, so keeping it is the difference between healing and
-     * silently moving (KEEP_PORT_MS).
+     * The announced port is asked for by name on purpose, unlike an ordinary bind: trackers, PEX and
+     * the DHT have already published this number, so holding it is the difference between healing
+     * and silently moving (KEEP_PORT_MS), and after the udp fd moved it pairs TCP with UDP again.
      */
-    reopenListen(st, why) {
+    reopenListen(st, why, err) {
       if (st.closed || st.listenReopening || st.kind !== 'tcp-listen') return
       st.listening = false
       st.listenReopening = true
-      if (st.outageAt == null) { st.outageAt = Date.now(); st.anyPortNext = false }
+      FKN.outage(st, err)
       st.listenReopenAttempts = (st.listenReopenAttempts || 0) + 1
       const delay = FKN.reopenDelay(st, FKN.LISTEN_REOPEN_DELAYS, st.listenReopenAttempts, 'tcp listener', why)
       setTimeout(() => {
@@ -332,7 +384,7 @@ addToLibrary({
       FKN.wireListener(st, server)
       // reassigning st.server first is what disarms the stale server's handlers
       try { stale?.close?.() } catch (e) {}
-      try { server.listen(port ?? FKN.keepPort(st), st.localAddr || '0.0.0.0') }
+      try { server.listen(port ?? FKN.keepPort(st), FKN.wildcard(st)) }
       catch (e) { FKN.listenFailed(st, 'listen-threw', e) }
     },
 
@@ -343,7 +395,7 @@ addToLibrary({
       st.listening = false
       if (FKN.host?.listenNeedsAccount?.(err)) FKN.parkListen(st)
       else if (st.authPort) { st.authPort = 0; FKN.relisten(st, 0) }
-      else { st.authRequired = false; FKN.reopenListen(st, why) }
+      else { st.authRequired = false; FKN.reopenListen(st, why, err) }
     },
 
     /**
@@ -435,14 +487,15 @@ addToLibrary({
       // better: on almost any read error libtorrent stops reading the fd for good
       // (session_impl.cpp on_udp_packet), so the replacement socket would never be read. The
       // reopen is the whole answer.
-      sock.on('error', () => { if (mine()) FKN.reopenUdp(st, 'error') })
+      sock.on('error', (err) => { if (mine()) FKN.reopenUdp(st, 'error', err) })
       // a dropped tunnel usually looks like a clean close rather than an error
       sock.on('close', () => { if (mine()) FKN.reopenUdp(st, 'close') })
       sock.on('listening', () => {
         if (!mine()) return
         const a = sock.address()
         st.localAddr = a.address; st.localPort = a.port; st.localFamily = a.family
-        if (st.homePort == null) st.homePort = a.port
+        if (!FKN.announced) FKN.announced = a.port
+        else if (a.port !== FKN.announced) FKN.announce(a.port)
         st.dead = false
         // a healed socket starts its backoff over, so a later drop is not punished for this one
         st.reopenAttempts = 0
@@ -462,24 +515,24 @@ addToLibrary({
         try {
           const a = sock.address()
           st.localAddr = a.address; st.localPort = a.port; st.localFamily = a.family
-          st.homePort = a.port
+          FKN.announced = a.port
         } catch (e) {}
         st.bound = true
         return sock
       }
       // peers learned the port from the DHT's implied_port and keep dialling it (KEEP_PORT_MS)
       if (st.bound) {
-        try { sock.bind(FKN.keepPort(st), st.localAddr) }
+        try { sock.bind(FKN.keepPort(st), FKN.wildcard(st)) }
         catch (e) { FKN.reopenUdp(st, 'bind') }
       }
       return sock
     },
 
-    reopenUdp(st, why) {
+    reopenUdp(st, why, err) {
       if (st.closed || st.reopening) return
       st.dead = true
       st.reopening = true
-      if (st.outageAt == null) { st.outageAt = Date.now(); st.anyPortNext = false }
+      FKN.outage(st, err)
       // the peers a heal cut wait for the next one that lasts
       clearTimeout(FKN.redialTimer)
       FKN.stats.udpReopen = (FKN.stats.udpReopen || 0) + 1
@@ -787,6 +840,7 @@ addToLibrary({
       // swapped for an ephemeral one. Naming wrapper.cpp's placeholder makes every client contend
       // one number; naming the reserved port asks for one our own reservation is holding. Both are
       // refused, and a refusal here is silent, so ask for 0 and let 'listening' report what landed.
+      // A reopen names only a port this fd held or the announced one, which is what reserve() names.
       st.socket.bind(0, ep.address)
       st.localAddr = ep.address; st.localPort = ep.port; st.localFamily = ep.family
       st.bound = true

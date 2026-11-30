@@ -263,7 +263,7 @@ test('a relay back after 20 s or 45 s is found within 2 s, on the port the fd he
   }
 })
 
-test('a port somebody took is given up after KEEP_PORT_MS, and the next outage asks for it again', (t) => {
+test('a port somebody took is given up after KEEP_PORT_MS, and the next outage asks for the one announced in its place', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 })
   const relay = makeRelayDgram()
   const { FKN, st, drop, healed } = relayUdpState(t, relay)
@@ -282,11 +282,11 @@ test('a port somebody took is given up after KEEP_PORT_MS, and the next outage a
   assert.ok(asked[moved].at - asked[moved - 1].at <= 30 + 2 * STEP, 'any port was not asked for right after the home one was refused')
   assert.equal(st.localPort, 50000)
 
-  relay.taken.clear()
+  const next = relay.binds.length
   drop()
   for (let i = 0; i < 250 && !healed(); i++) t.mock.timers.tick(STEP)
-  assert.equal(relay.binds.at(-1).port, 6882, 'the next outage did not ask for the published port')
-  assert.equal(st.localPort, 6882)
+  assert.deepEqual(relay.binds.slice(next).map((b) => b.port), [50000], 'the next outage did not ask for the announced port')
+  assert.equal(st.localPort, 50000)
 })
 
 test('a relay back after 90 s with the port free hands back the port the fd held', (t) => {
