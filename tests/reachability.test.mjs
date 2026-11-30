@@ -6,12 +6,12 @@
 // stop being true with no alert at all.
 //
 // The mechanism behind that: libtorrent snapshots a listen socket's endpoint between bind and
-// listen (session_impl.cpp:1790) and never refreshes it, so the announced number is fixed for the
-// session. The sockets under it are not. When the tunnel drops, both reopens try to reclaim the
-// same number and, after a couple of refusals, take whatever is free, which heals the socket and
-// leaves the announce naming a port that now belongs to somebody else. Nothing is in an error
-// state, nothing recovers, and a readout built only from alerts keeps reporting the dead number
-// with total confidence.
+// listen (session_impl.cpp:1790) and never refreshes it, so the announced number changes only when
+// the shim tells the engine the udp socket moved. The sockets under it change on their own. When
+// the tunnel drops, both reopens try to reclaim the same number and, refused, take whatever is
+// free, which heals the socket; unless the announce followed, it names a port that now belongs to
+// somebody else. Nothing is in an error state, and a readout built only from alerts keeps
+// reporting the dead number with total confidence.
 //
 // `portOpen` is that question answered against the fd table instead. See the sibling shim tests in
 // listen-port.test.mjs for the fd table's own half.
@@ -77,7 +77,7 @@ test('a reservation with only its udp half still reads as open', (t) => {
   assert.equal(session.reachable().portOpen, true)
 })
 
-test('a tunnel drop closes the port even though the announce cannot change', (t) => {
+test('a tunnel drop closes the port while the announce stays', (t) => {
   const session = sessionOn([
     { transport: 'udp', port: PORT, up: false, healing: true, attempts: 1 },
     { transport: 'tcp', port: PORT, up: false, healing: true, attempts: 1 },
@@ -85,15 +85,15 @@ test('a tunnel drop closes the port even though the announce cannot change', (t)
   t.after(() => session.destroy())
   const reach = session.reachable()
   // the number is still the honest answer to "what did we announce", so it stays
-  assert.equal(reach.port, PORT, 'the announced port was rewritten, which the announce cannot be')
+  assert.equal(reach.port, PORT, 'the announced port was rewritten while the sockets heal')
   assert.equal(reach.portOpen, false, 'a port nothing is bound to is being reported as reachable')
   assert.ok(reach.listeners.every((l) => l.healing), 'the reopen is invisible to a caller')
 })
 
 /**
- * The permanent case, and the one that motivated all of this. Everything reads healthy: sockets
- * up, no error, no failed listen, no reopen pending. The port is simply not the one that was
- * published, and it never will be again.
+ * The case that motivated all of this. Everything reads healthy: sockets up, no error, no failed
+ * listen, no reopen pending. The port is simply not the one that was published, and the announce
+ * did not follow it.
  */
 test('an acceptor healed onto another port closes the announced one', (t) => {
   const session = sessionOn([up('udp', 45678), up('tcp', 45678)])
@@ -103,8 +103,20 @@ test('an acceptor healed onto another port closes the announced one', (t) => {
   assert.deepEqual(reach.listeners.map((l) => l.port), [45678, 45678])
 })
 
+test('a udp socket healed onto another port moves the announce, and that port reads as open', (t) => {
+  const mod = stubModule([up('udp', 45678), up('tcp', 45679)])
+  mod.__FKN.announced = 45678
+  const session = new Session(mod, { tickIntervalMs: 1 << 30 })
+  t.after(() => session.destroy())
+  session.setReservedPort(PORT)
+  const reach = session.reachable()
+  assert.deepEqual([reach.port, reach.portOpen], [45678, true])
+})
+
 test('no reservation is never open, whatever is bound', (t) => {
-  const session = new Session(stubModule([up('udp', 51234)]), { tickIntervalMs: 1 << 30 })
+  const mod = stubModule([up('udp', 51234)])
+  mod.__FKN.announced = 51234
+  const session = new Session(mod, { tickIntervalMs: 1 << 30 })
   t.after(() => session.destroy())
   session.setReservedPort(null)
   const reach = session.reachable()

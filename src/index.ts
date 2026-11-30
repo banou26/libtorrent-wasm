@@ -273,10 +273,10 @@ export interface Reachability {
   /** The most recent inbound connection, or null if nobody has ever dialled in. */
   lastInbound: InboundPeer | null
   /**
-   * The port reserved on the relay for this session, on both TCP and UDP, or null when no
-   * reservation was made. This is the number that was announced, as distinct from `listening`,
-   * which only reports what libtorrent believes, and from `listeners`, which reports what is
-   * actually bound. It never changes for the life of the session, because the announce cannot.
+   * The port announced to trackers and the DHT, or null when no reservation was made. It starts as
+   * the port reserved on the relay for this session, on both TCP and UDP, and follows the udp socket
+   * when a reopen lands it on another number. It is distinct from `listening`, which only reports
+   * what libtorrent believes, and from `listeners`, which reports what is actually bound.
    */
   port: number | null
   /**
@@ -287,11 +287,9 @@ export interface Reachability {
   /**
    * Whether `port` is a number anyone can still reach: some live socket is holding it.
    *
-   * False covers three different situations that all look the same from outside, and `listeners`
-   * is what separates them: nothing was ever reserved (`port` null), the tunnel under the sockets
-   * dropped and they are healing (`healing` set), or they healed onto a different number after the
-   * relay refused the original (`up` set, `port` mismatched). Only the last is permanent, and none
-   * of the three should be reported to a user as a working inbound port.
+   * False covers two situations that look the same from outside, and `listeners` is what separates
+   * them: nothing was ever reserved (`port` null), or the tunnel under the sockets dropped and they
+   * are healing (`healing` set). Neither should be reported to a user as a working inbound port.
    */
   portOpen: boolean
 }
@@ -1540,7 +1538,8 @@ export class Session {
    * which is the distinction that decides whether to look at the engine or at the network.
    */
   reachable(): Reachability {
-    const port = this.reachability.port
+    const reserved = this.reachability.port
+    const port = reserved === null ? null : this.shim()?.announced || reserved
     const listeners = this.listeners()
     return {
       listening: { ...this.reachability.listening },
@@ -1565,12 +1564,15 @@ export class Session {
    * socket in the shim, and nothing in the alert stream ever mentions it.
    */
   private listeners(): ListenerHealth[] {
-    const shim = (this.mod as unknown as { __FKN?: { listeners?: () => ListenerHealth[] } }).__FKN
     try {
-      return shim?.listeners?.() ?? []
+      return this.shim()?.listeners?.() ?? []
     } catch {
       return []
     }
+  }
+
+  private shim() {
+    return (this.mod as unknown as { __FKN?: { listeners?: () => ListenerHealth[], announced?: number } }).__FKN
   }
 
   private observeReachability(message: string) {
