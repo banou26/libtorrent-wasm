@@ -29,6 +29,12 @@ export interface LtModule {
   _lt_alerts_clear(): void
 
   _lt_session_set_rate_limits(downloadBps: number, uploadBps: number, limitLocalPeers: number): void
+  /**
+   * Announce `port` to trackers and the DHT from now on, and at once, in place of the port the
+   * session started on, which libtorrent cannot otherwise be told moved; 0 goes back to that one.
+   * The shim calls it when the udp socket heals on another port.
+   */
+  _lt_session_set_external_port(port: number): number
 
   _lt_session_add_magnet(magnet: number, savePath: number): number
   _lt_session_add_torrent_file(buf: number, len: number, savePath: number): number

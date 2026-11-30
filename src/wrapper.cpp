@@ -1637,6 +1637,28 @@ LT_API int lt_session_redial_cut_peers() {
   return 0;
 }
 
+// Announce `port` to trackers and the DHT from now on, at once: the shim calls it when the udp socket
+// heals on another port (library_fkn.js, announce). libtorrent caches its listen ports at setup and
+// every announce path reads tcp/udp_external_port(), which return the first non-zero mapping port;
+// NAT-PMP is off in this build, so nothing else writes its slot. 0 clears it.
+LT_API int lt_session_set_external_port(int port) {
+  if (!g_session || port < 0 || port > 65535) return -1;
+  boost::asio::post(*g_session->ioc, [port] {
+    if (!g_session || !g_session->ses) return;
+    g_session->ses->native_handle()->for_each_listen_socket([port](lt::aux::listen_socket_handle const& s) {
+      if (auto* ls = s.get()) {
+        ls->tcp_port_mapping[lt::portmap_transport::natpmp].port = port;
+        ls->udp_port_mapping[lt::portmap_transport::natpmp].port = port;
+      }
+    });
+    for (auto const& [id, h] : g_session->handles) {
+      h.force_reannounce(0, -1, lt::torrent_handle::ignore_min_interval);
+      h.force_dht_announce();
+    }
+  });
+  return 0;
+}
+
 LT_API int lt_torrent_set_file_priority(std::uint32_t id, std::int32_t file, std::uint8_t prio) {
   if (!g_session) return -1;
   // libtorrent deliberately supports selecting a file before metadata arrives, so only bound the
