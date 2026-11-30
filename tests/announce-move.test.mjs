@@ -49,6 +49,9 @@ const moved = async (t, noExport) => {
   }
   // a pause and a resume, each announced, and the ports they were announced with
   const pauseResume = async () => {
+    // a pause while an announce is in flight sends no 'stopped' (announce_infohash::can_announce
+    // refuses while updating), so the last one's reply is let in first
+    await sleep(2_000)
     const from = announces.length
     worker.postMessage('pause')
     await until('the stopped announce', () => announces.slice(from).some((a) => a.event === 'stopped'), 10_000)
