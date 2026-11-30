@@ -360,10 +360,11 @@ addToLibrary({
       st.authRequired = true
       st.authPort = 0
       const refused = st.server
+      // cleared before close(), so the refused server's own 'close' (@webvpn/net and Node emit one) is not read as an outage
       st.server = null
       try { refused?.close?.() } catch (e) {}
+      // closeFd clears it, so it never fires on a closed fd
       st.authTimer = setTimeout(() => {
-        if (st.closed) return
         // the reserved port, named as reserve() names it: past THE INVARIANT (FKN_bind), as no TCP socket of ours holds it
         st.authPort = FKN.prebound?.port || 0
         FKN.relisten(st, st.authPort)
