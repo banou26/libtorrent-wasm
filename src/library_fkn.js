@@ -74,6 +74,7 @@ addToLibrary({
       }
       FKN.pendingTick = false
       clearTimeout(FKN.announceTimer)
+      FKN.announced = 0
       // closeFd deletes as it goes, so iterate a copy
       for (const fd of [...FKN.fds.keys()]) FKN.closeFd(fd)
       FKN.initialized = false
@@ -99,8 +100,11 @@ addToLibrary({
      * true only for as long as these sockets keep holding it: after a dropped tunnel it can be a port
      * nobody is bound to. Both reopens ask for it again, and take whatever is free only once the
      * relay says it can never be had on this session (portGone) or somebody else holds it past
-     * KEEP_PORT_MS. A udp socket that heals on another number moves the announce with it (announce);
-     * a listener that does is left on a number nobody dials.
+     * KEEP_PORT_MS. A udp socket that heals on another number moves the announce with it (announce).
+     * A listener that does is left there, on a number nobody dials, and so is one that heals before
+     * the udp socket after a switch: it is refused the old number and takes what is free before the
+     * announce moves. A tunnel gives each transport its lowest free public port, so the two likely
+     * land on one number; not measured.
      *
      * Reading this is what lets a caller tell those apart instead of showing a dead port with
      * confidence. It is a snapshot: nothing here is retained, and the fd table is the only source.
@@ -313,10 +317,11 @@ addToLibrary({
       'the tunnel has no such local address',
     ],
 
-    // a failure that starts an outage, or one inside it
+    // A failure that starts an outage, or one inside it. A refused any-port ask stays on the ladder:
+    // some portGone texts are about the address, and would otherwise ask again at once for good.
     outage(st, err) {
       if (st.outageAt == null) { st.outageAt = Date.now(); st.anyPortNext = false }
-      if (FKN.portGone(err)) st.anyPortNext = true
+      if (st.asked && FKN.portGone(err)) st.anyPortNext = true
     },
 
     // A reopen never names st.localAddr: on a tunnel that is the relay's public address, or the
@@ -384,7 +389,8 @@ addToLibrary({
       FKN.wireListener(st, server)
       // reassigning st.server first is what disarms the stale server's handlers
       try { stale?.close?.() } catch (e) {}
-      try { server.listen(port ?? FKN.keepPort(st), FKN.wildcard(st)) }
+      st.asked = port ?? FKN.keepPort(st)
+      try { server.listen(st.asked, FKN.wildcard(st)) }
       catch (e) { FKN.listenFailed(st, 'listen-threw', e) }
     },
 
@@ -417,8 +423,9 @@ addToLibrary({
       try { refused?.close?.() } catch (e) {}
       // closeFd clears it, so it never fires on a closed fd
       st.authTimer = setTimeout(() => {
-        // the reserved port, named as reserve() names it: past THE INVARIANT (FKN_bind), as no TCP socket of ours holds it
-        st.authPort = FKN.prebound?.port || 0
+        // the announced port, the reserved one until the udp fd moved, named as reserve() names it:
+        // past THE INVARIANT (FKN_bind), as no TCP socket of ours holds it
+        st.authPort = FKN.prebound ? FKN.announced || FKN.prebound.port : 0
         FKN.relisten(st, st.authPort)
       }, FKN.AUTH_RETRY_MS)
     },
@@ -522,8 +529,9 @@ addToLibrary({
       }
       // peers learned the port from the DHT's implied_port and keep dialling it (KEEP_PORT_MS)
       if (st.bound) {
-        try { sock.bind(FKN.keepPort(st), FKN.wildcard(st)) }
-        catch (e) { FKN.reopenUdp(st, 'bind') }
+        st.asked = FKN.keepPort(st)
+        try { sock.bind(st.asked, FKN.wildcard(st)) }
+        catch (e) { FKN.reopenUdp(st, 'bind', e) }
       }
       return sock
     },

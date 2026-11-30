@@ -144,6 +144,16 @@ test('with the reservation refused, the listener asks nothing at startup and nam
   assert.equal(FKN.listeners()[0].port, PORT)
 })
 
+test('once the udp socket moved, the re-ask names the port it moved to', async (t) => {
+  const { FKN, library, relay } = await rig(t, broker, refusedReservation())
+  listenFd(FKN, library, PORT)
+  FKN.announce(50000)
+  relay.signedIn = true
+  await advance(t, FKN.AUTH_RETRY_MS + 30)
+  assert.deepEqual(relay.listens.map((l) => l.port), [50000])
+  assert.equal(FKN.listeners()[0].port, 50000)
+})
+
 test('a re-ask refused its named port for another reason asks for any port at once', async (t) => {
   const { FKN, library, relay } = await rig(t, broker, refusedReservation())
   listenFd(FKN, library, PORT)

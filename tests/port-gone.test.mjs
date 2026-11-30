@@ -146,6 +146,40 @@ for (const transport of ['udp', 'tcp']) {
 }
 
 for (const transport of ['udp', 'tcp']) {
+  // an IPv6 fd on a relay with no IPv6 address is refused its address whatever port it names
+  test(`${transport}: an any-port ask refused for its address takes the ladder, not another ask at once`, (t) => {
+    const r = rig(t, 'IPv6')
+    const st = r[transport]
+    r.relay.refuse = (tr) => tr === transport ? refusal('Cannot assign requested address (os error 99)') : null
+    const from = r.drop(st)
+    advance(t, 5_000)
+    const asks = r.asked(from, transport)
+    assert.deepEqual(asks.map((a) => a.port), [HOME, 0, HOME, 0, HOME, 0])
+    for (let i = 1; i < asks.length - 1; i += 2) assert.ok(asks[i + 1].at - asks[i].at >= 1000, `asked again ${asks[i + 1].at - asks[i].at} ms after a refused any-port ask`)
+  })
+}
+
+test('udp: a host whose bind throws that the port is gone asks for any port at once', (t) => {
+  const r = rig(t)
+  const createSocket = r.relay.createSocket
+  r.relay.createSocket = () => {
+    const sock = createSocket()
+    const bind = sock.bind
+    sock.bind = (port, address) => {
+      if (port !== HOME) return bind(port, address)
+      r.relay.asks.push({ at: Date.now(), transport: 'udp', port, address })
+      throw GONE['code EADDRNOTAVAIL']()
+    }
+    return sock
+  }
+  const from = r.drop(r.udp)
+  r.heal(r.udp)
+  const asks = r.asked(from, 'udp')
+  assert.deepEqual(asks.map((a) => a.port), [HOME, 0])
+  assert.ok(asks[1].at - asks[0].at <= 2 * STEP, `any port was asked for ${asks[1].at - asks[0].at} ms after the throw`)
+})
+
+for (const transport of ['udp', 'tcp']) {
   for (const message of ['Address already in use (os error 98)', 'the local address is taken']) {
     test(`control, ${transport}: a port the old session holds ("${message}") is asked for alone within KEEP_PORT_MS`, (t) => {
       const r = rig(t)
@@ -197,6 +231,9 @@ test('a udp socket healed on another port is announced, at once and again ANNOUN
   assert.deepEqual(asked(from, 'udp').map((a) => a.port), [50000])
   advance(t, FKN.ANNOUNCE_AGAIN_MS + STEP)
   assert.equal(calls.length, 2)
+
+  FKN.teardown()
+  assert.equal(FKN.announced, 0, 'a destroyed session kept the port it announced')
 })
 
 test('control: a udp socket healed on the announced port is never announced', (t) => {
