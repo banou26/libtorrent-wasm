@@ -1651,7 +1651,8 @@ LT_API int lt_session_set_external_port(int port) {
         ls->udp_port_mapping[lt::portmap_transport::natpmp].port = port;
       }
     });
-    for (auto const& [id, h] : g_session->handles) {
+    // libtorrent's own list rather than `handles`, which a torrent joins only at its alert pass
+    for (auto const& h : g_session->ses->native_handle()->get_torrents()) {
       h.force_reannounce(0, -1, lt::torrent_handle::ignore_min_interval);
       h.force_dht_announce();
     }
