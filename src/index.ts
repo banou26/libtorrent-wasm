@@ -255,6 +255,8 @@ export interface ListenerHealth {
   up: boolean
   /** Whether a replacement is scheduled, after the socket under it went away. */
   healing: boolean
+  /** On the tcp entry: inbound TCP needs a signed-in account, asked again every minute. UDP and outbound are unaffected. */
+  authRequired?: boolean
   /** Reopen attempts since the last healthy bind; zero on a socket that has never dropped. */
   attempts: number
 }
@@ -1821,17 +1823,28 @@ export class Session {
 
 const RESERVE_TIMEOUT_MS = 8000
 
+/**
+ * Whether a listen was refused because the relay session has no signed-in account (WebVPN's
+ * AUTH_REQUIRED, 5). Only an error's name and message cross @fkn/lib's broker realm, so the message
+ * is the signal; a direct @webvpn/net host also carries the code. The shim reads it off the host.
+ */
+const listenNeedsAccount = (err: any): boolean =>
+  String(err?.message).includes('listening needs a signed-in account')
+  || (err?.name === 'WebVpnError' && err?.code === 5)
+  || err?.code === 'AUTH_REQUIRED'
+
 const shut = (s: any) => { try { s?.close() } catch { /* already gone */ } }
 
 /**
- * Bind one socket and hand it back once it is listening, or null on refusal or silence.
+ * Bind one socket and hand it back once it is listening, or null on refusal or silence, after
+ * telling `refused` the error, if there was one.
  *
  * `settled` is what makes the hand-off safe. The 'error' listener stays attached to a socket that
  * succeeds, and errors are ordinary later in its life (a dropped tunnel arrives as one), so without
  * the guard this closes a socket the shim has already adopted and is relying on.
  */
 const bindOne = (
-  make: () => any, start: (s: any) => void,
+  make: () => any, start: (s: any) => void, refused?: (err: unknown) => void,
 ): Promise<any | null> => new Promise(resolve => {
   // A host that cannot make this kind of socket is the no-reservation case, not an error: unit
   // tests hand in stub net/dgram objects, and the engine is expected to start anyway.
@@ -1839,11 +1852,12 @@ const bindOne = (
   try { sock = make() } catch { resolve(null); return }
   if (!sock || typeof sock.on !== 'function') { resolve(null); return }
   let settled = false
-  const fail = () => {
+  const fail = (err?: unknown) => {
     if (settled) return
     settled = true
     clearTimeout(timer)
     shut(sock)
+    refused?.(err)
     resolve(null)
   }
   const timer = setTimeout(fail, RESERVE_TIMEOUT_MS)
@@ -1854,7 +1868,7 @@ const bindOne = (
     resolve(sock)
   })
   sock.on('error', fail)
-  try { start(sock) } catch { fail() }
+  try { start(sock) } catch (e) { fail(e) }
 })
 
 /**
@@ -1897,9 +1911,11 @@ async function reserve(
     const port: number | undefined = udp.address?.()?.port
     if (!port) { shut(udp); return null }
 
+    let refusal: unknown
     const server = await bindOne(
       () => net.createServer(),
       s => s.listen(port, '0.0.0.0'),
+      err => { refusal = err },
     )
     // The relay's contract is bind-exactly-or-fail, so a third answer would put the announce back to
     // being a fiction; treat a mismatch exactly like a refusal.
@@ -1912,6 +1928,8 @@ async function reserve(
     // port we really hold is most of the value even with no TCP listener at all. Redraw while there
     // are attempts left, but on the last one keep the UDP socket and give up only on TCP.
     if (!matched) {
+      // refused on every port until the person signs in, so a redraw would only ask again
+      if (listenNeedsAccount(refusal)) return { port, server: null, udp, backlog: [], adopted: false, authRequired: true }
       if (attempt < attempts - 1) { shut(udp); continue }
       return { port, server: null, udp, backlog: [], adopted: false }
     }
@@ -1970,6 +1988,7 @@ export async function createSession(options: SessionOptions): Promise<Session> {
     storage: options.storage ?? null,
     debug: options.debug ?? false,
     dnsLookup: options.dnsLookup,
+    listenNeedsAccount,
   }
   // started before the module is awaited so the two relay round trips overlap the wasm load
   const reserving = options.reserveListenPort === false

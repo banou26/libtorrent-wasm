@@ -134,6 +134,42 @@ test('a refused TCP bind draws a fresh pair rather than giving up', async () => 
   assert.equal(tcpAttempts, 2)
 })
 
+// a relay session with no signed-in account is refused every listen, so a fresh pair would be refused too
+for (const [form, refusal] of [
+  ['the broker form', () => new Error('webvpn: listening needs a signed-in account')],
+  ['a WebVpnError with code 5', () => Object.assign(new Error('refused'), { name: 'WebVpnError', code: 5 })],
+]) {
+  test(`a TCP listen refused for want of an account (${form}) keeps the UDP half without redrawing`, async () => {
+    const udps = []
+    const dgram = {
+      createSocket: () => {
+        const s = new EventEmitter()
+        s.bind = () => setImmediate(() => s.emit('listening'))
+        s.address = () => ({ address: '0.0.0.0', port: 41000, family: 'IPv4' })
+        s.close = () => { s.closed = true }
+        udps.push(s)
+        return s
+      },
+    }
+    let tcpListens = 0
+    const net = {
+      createServer: () => {
+        const s = new EventEmitter()
+        s.listen = () => { tcpListens++; setImmediate(() => s.emit('error', refusal())) }
+        s.close = () => {}
+        return s
+      },
+    }
+    const reservation = await reserveListenPort(net, dgram, 4)
+    assert.deepEqual([udps.length, tcpListens], [1, 1], 'drew another pair')
+    assert.equal(reservation?.authRequired, true)
+    assert.equal(reservation.server, null)
+    assert.equal(reservation.udp, udps[0])
+    assert.ok(!udps[0].closed, 'the UDP half was given up')
+    assert.equal(reservation.port, 41000)
+  })
+}
+
 // ---------------------------------------------------------------- the adoption
 
 const makeDgram = (grantedPort) => {

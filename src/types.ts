@@ -92,6 +92,8 @@ export interface PreboundSockets {
   server: any | null
   udp: any
   backlog: any[]
+  /** The TCP listen was refused for want of a signed-in account, so the shim waits for one rather than asking at startup. */
+  authRequired?: boolean
   adopted?: boolean
   serverTaken?: boolean
   udpTaken?: boolean
@@ -148,6 +150,8 @@ export interface FknHost {
    * stream `addPeerStream` registered for that address, handed over once, or undefined.
    */
   takeStream?: (address: string) => PeerStreamSocket | undefined
+  /** Set by createSession: whether a listen error is the relay refusing it for want of a signed-in account. */
+  listenNeedsAccount?: (err: unknown) => boolean
   /** Turn on the transport and tick traces. Off by default: they run to hundreds of
    *  lines a minute on an ordinary download. */
   debug?: boolean

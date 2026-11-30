@@ -9,6 +9,8 @@
 //   dropWith?: 'error+close' (default) or 'close'
 //   dialWhileDead?: an endpoint for the magnet's x.pe, the magnet added during the third wait for
 //     a replacement udp socket (2 s), since libtorrent makes the dial about a second after the add
+//   listenNeedsAccount?: every tcp listen is refused as WebVPN 0.3.0 refuses a session with no
+//     signed-in account, in the form @fkn/lib's broker delivers it (only name and message survive)
 // }
 
 import { EventEmitter } from 'node:events'
@@ -24,7 +26,8 @@ const udpSockets = []
 const servers = []
 let binds = 0
 let sent = 0
-let outageAt = scenario.refuseUdpBinds > 0 ? 0 : null
+let listens = 0
+let outageAt = scenario.refuseUdpBinds > 0 || scenario.listenNeedsAccount ? 0 : null
 let healedAt = null
 
 class FakeUdp extends EventEmitter {
@@ -65,6 +68,11 @@ class FakeServer extends EventEmitter {
   bound = null
   constructor() { super(); servers.push(this) }
   listen(port, address) {
+    listens++
+    if (scenario.listenNeedsAccount) {
+      setTimeout(() => this.emit('error', new Error('webvpn: listening needs a signed-in account')), 30)
+      return this
+    }
     setTimeout(() => {
       if (this.closed) return
       this.bound = { address: address || '0.0.0.0', port: port || 40001, family: 'IPv4' }
@@ -190,6 +198,8 @@ setInterval(() => {
     listening: servers.some((s) => s.bound && !s.closed),
     dialed: !!live()?.sent.some((d) => `${d.address}:${d.port}` === scenario.dialWhileDead),
     statusUpdatesAfterOutage,
+    listens,
+    listeners: session.reachable().listeners,
     probes: probes.map((p) => ({ ...p, answered: answered(p) })),
   })
 }, 50)

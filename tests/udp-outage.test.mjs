@@ -61,6 +61,15 @@ test('a udp socket dropped with close alone heals', async () => {
   assert.equal(r.acceptEmpty, 0)
 })
 
+test('a listen refused for want of an account waits rather than being asked every 2 s', async () => {
+  const r = await run({ listenNeedsAccount: true }, 6000)
+  keptRunning(r)
+  const tcp = r.listeners.find((l) => l.transport === 'tcp')
+  assert.deepEqual(tcp && [tcp.up, tcp.healing, tcp.authRequired], [false, false, true], JSON.stringify(r.listeners))
+  // the reservation's one ask, where it used to draw 4 pairs and the reopen ladder asked every 2 s
+  assert.ok(r.listens <= 2, `${r.listens} listens in 6 s`)
+})
+
 test('a uTP dial waiting on a socket being replaced does not spin', async () => {
   const r = await run({ refuseUdpBinds: 4, dialWhileDead: '192.0.2.10:6881' }, 7500)
   keptRunning(r)

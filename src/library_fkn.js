@@ -116,6 +116,7 @@ addToLibrary({
             port: st.localPort ?? null,
             up: !!st.listening,
             healing: !!st.listenReopening,
+            authRequired: !!st.authRequired,
             attempts: st.listenReopenAttempts || 0,
           })
         } else if (st.kind === 'udp' && st.bound) {
@@ -163,6 +164,7 @@ addToLibrary({
       if (fd >= 16 && fd < 1024) FKN.freeFds.push(fd)
       // marked before tearing it down, so the close handler reads this as the fd going away rather than an outage worth reopening for
       s.closed = true
+      clearTimeout(s.authTimer)
       FKN.closeState(s)
     },
 
@@ -241,20 +243,14 @@ addToLibrary({
       // not kept as st.error: nothing on a listener clears it, so select would hand the fd to
       // accept() on every pass, and an accept() failing with it would end libtorrent's accepting
       // here (session_impl.cpp on_accept_connection)
-      server.on('error', () => {
-        if (!mine()) return
-        st.listening = false
-        FKN.reopenListen(st, 'error')
-      })
+      server.on('error', (err) => { if (mine()) FKN.listenFailed(st, 'error', err) })
       // a dropped tunnel usually looks like a clean close rather than an error, exactly as for udp
-      server.on('close', () => {
-        if (!mine()) return
-        st.listening = false
-        FKN.reopenListen(st, 'close')
-      })
+      server.on('close', () => { if (mine()) FKN.listenFailed(st, 'close') })
       server.on('listening', () => {
         if (!mine()) return
         st.listening = true
+        st.authRequired = false
+        st.authPort = 0
         // a healed acceptor starts its backoff over, so a later drop is not punished for this one
         st.listenReopenAttempts = 0
         st.outageAt = null
@@ -322,17 +318,56 @@ addToLibrary({
       setTimeout(() => {
         st.listenReopening = false
         if (st.closed || st.kind !== 'tcp-listen') return
-        const stale = st.server
-        let server
-        try { server = FKN.net.createServer() }
-        catch (e) { FKN.reopenListen(st, 'create-failed'); return }
-        st.server = server
-        FKN.wireListener(st, server)
-        // reassigning st.server first is what disarms the stale server's handlers
-        try { stale?.close?.() } catch (e) {}
-        try { server.listen(FKN.keepPort(st), st.localAddr || '0.0.0.0') }
-        catch (e) { FKN.reopenListen(st, 'listen-threw') }
+        FKN.relisten(st)
       }, delay)
+    },
+
+    // a fresh server under the fd, asking for `port`, or for keepPort's answer when none is given
+    relisten(st, port) {
+      const stale = st.server
+      let server
+      try { server = FKN.net.createServer() }
+      catch (e) { FKN.listenFailed(st, 'create-failed', e); return }
+      st.server = server
+      FKN.wireListener(st, server)
+      // reassigning st.server first is what disarms the stale server's handlers
+      try { stale?.close?.() } catch (e) {}
+      try { server.listen(port ?? FKN.keepPort(st), st.localAddr || '0.0.0.0') }
+      catch (e) { FKN.listenFailed(st, 'listen-threw', e) }
+    },
+
+    // A listener's error or close. A re-ask from parkListen that named a port and was refused for
+    // another reason asks for any port at once; any other failure but the account refusal reopens.
+    listenFailed(st, why, err) {
+      if (st.closed || st.listenReopening) return
+      st.listening = false
+      if (FKN.host?.listenNeedsAccount?.(err)) FKN.parkListen(st)
+      else if (st.authPort) { st.authPort = 0; FKN.relisten(st, 0) }
+      else { st.authRequired = false; FKN.reopenListen(st, why) }
+    },
+
+    /**
+     * How often a listen the relay refused for want of a signed-in account is asked again. The broker
+     * presents the account to the relay session when it changes and every 60 s, so a listener comes
+     * back within about a minute of signing in, without a reload.
+     */
+    AUTH_RETRY_MS: 60000,
+
+    // Not healing: the relay refuses every listen of this session until the person signs in, so the
+    // fd holds no server and asks once per AUTH_RETRY_MS instead of on the reopen ladder.
+    parkListen(st) {
+      if (!st.authRequired) console.warn('[FKN] tcp listener needs a signed-in account, asking again every ' + FKN.AUTH_RETRY_MS / 1000 + ' s')
+      st.authRequired = true
+      st.authPort = 0
+      const refused = st.server
+      st.server = null
+      try { refused?.close?.() } catch (e) {}
+      st.authTimer = setTimeout(() => {
+        if (st.closed) return
+        // the reserved port, named as reserve() names it: past THE INVARIANT (FKN_bind), as no TCP socket of ours holds it
+        st.authPort = FKN.prebound?.port || 0
+        FKN.relisten(st, st.authPort)
+      }, FKN.AUTH_RETRY_MS)
     },
 
     // the datagram socket under a udp fd does not survive losing the connection, so the fd keeps its identity and the socket underneath is replaced, re-bound to the same local port
@@ -775,14 +810,16 @@ addToLibrary({
     const st = FKN.fds.get(fd)
     if (!st || st.kind !== 'tcp-unbound') return -FKN.err.INVAL
     const pre = FKN.prebound
+    st.kind = 'tcp-listen'
+    st.acceptQueue = []
+    // the reservation's own listen was refused for want of an account, and one asked now would be too
+    if (pre?.authRequired) { FKN.parkListen(st); return 0 }
     const adopt = !!(pre && pre.server && !pre.serverTaken && st.pendingBindPort === pre.port)
     const server = adopt ? pre.server : FKN.net.createServer()
-    st.kind = 'tcp-listen'
     st.server = server
     // Connections the reserved listener accepted before the session existed. The reservation parks
     // them rather than dropping them, so a peer that dialled during startup still gets served. The
     // splice and the flag both run here, synchronously, so no connection can land in between.
-    st.acceptQueue = []
     let backlog = []
     if (adopt) {
       pre.serverTaken = true
