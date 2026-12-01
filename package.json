@@ -62,7 +62,7 @@
     "test:bad-peer": "node tests/rig/bad-swarm.mjs"
   },
   "dependencies": {
-    "@banou/ponyfill": "^0.0.15"
+    "@banou/ponyfill": "^0.0.18"
   },
   "peerDependencies": {
     "@fkn/lib": ">=0.5.0"
