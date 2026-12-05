@@ -4,6 +4,7 @@
 
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -11,7 +12,7 @@ import test from 'node:test'
 import { PRIORITY, TORRENT_STATE } from '../build/index.js'
 import { FIXTURES, MANIFEST, contentFor, layOut } from './fixtures/v2.mjs'
 import { Rig } from './rig/harness.mjs'
-import { makeTorrent, writeFixture } from './rig/make-torrent.mjs'
+import { bdecode, makeTorrent, writeFixture } from './rig/make-torrent.mjs'
 import { waitFor } from './rig/peer-handshake.mjs'
 import { ScriptedPeer } from './rig/scripted-peer.mjs'
 
@@ -21,6 +22,8 @@ const PIECE = 256 * KiB
 const PIECES = 16
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const blocksOf = (piece) => Array.from({ length: PIECE / BLOCK }, (_, b) => b * BLOCK)
+const asked = (requests) => [...new Set(requests.map((r) => r.piece))].sort((a, b) => a - b)
 
 /** An engine holding `torrent`, saved under `root`, once its check has found `held` pieces. */
 const engine = async (t, root, torrent, held) => {
@@ -71,6 +74,23 @@ const setup = async (t, { onDisk = [] } = {}) => {
   return { ...(await engine(t, root, meta.torrent, onDisk.length)), bytes }
 }
 
+/** Each piece's bit in a BITFIELD message, and what they read with every piece held but `missing`. */
+const bitsOf = (bitfield) => Array.from({ length: PIECES }, (_, p) => (bitfield[p >> 3] >> (7 - (p & 7))) & 1)
+const allBut = (missing) => Array.from({ length: PIECES }, (_, p) => (missing.includes(p) ? 0 : 1))
+
+// libtorrent announces to a loopback http tracker only when its path is exactly /announce, and a min
+// interval of 0 lets a forced announce go at once
+const tracker = (t) => new Promise((resolve) => {
+  const announces = []
+  const server = http.createServer((req, res) => {
+    const query = new URL(req.url, 'http://tracker').searchParams
+    announces.push({ event: query.get('event') ?? 'none', left: Number(query.get('left')) })
+    res.end('d8:intervali1800e12:min intervali0e5:peers0:e')
+  })
+  t.after(() => { server.closeAllConnections(); server.close() })
+  server.listen(0, '127.0.0.1', () => resolve({ announces, url: `http://127.0.0.1:${server.address().port}/announce` }))
+})
+
 const onlyPieceZero = (session, handle) => session.prioritizePieces(handle,
   Uint8Array.from({ length: PIECES }, (_, p) => (p === 0 ? PRIORITY.normal : PRIORITY.skip)))
 
@@ -88,7 +108,6 @@ test('a forgotten piece is withdrawn from a leech: its queued requests are rejec
   rig.storage.read = (id, file, offset, length) => (offset >= 5 * PIECE && offset < 7 * PIECE
     ? held.then(() => read(id, file, offset, length))
     : read(id, file, offset, length))
-  const blocksOf = (piece) => Array.from({ length: PIECE / BLOCK }, (_, b) => b * BLOCK)
   for (const piece of [5, 6]) for (const offset of blocksOf(piece)) leech.request(piece, offset, BLOCK)
   // consecutive matches, then one that must survive: a loop that steps over the element after
   // each erase rejects half of these
@@ -159,7 +178,6 @@ test('a skipped forgotten piece is never asked for while the rest finishes, and 
   const fd = fs.openSync(rig.storage.filePath(session.files(handle).storageIndex, 0), 'r+')
   fs.writeSync(fd, Buffer.alloc(6 * PIECE), 0, 6 * PIECE, 0)
   fs.closeSync(fd)
-  const asked = (requests) => [...new Set(requests.map((r) => r.piece))].sort((a, b) => a - b)
   const healthy = () => {
     const st = session.status(handle)
     assert.equal(st.paused, false, 'the torrent paused')
@@ -187,10 +205,106 @@ test('a skipped forgotten piece is never asked for while the rest finishes, and 
   assert.ok(Buffer.from(got).equals(bytes), 'the bytes differ from the fixture')
 })
 
-test('a seed refuses, and its bitfield is left alone', async (t) => {
-  const { session, handle, have } = await setup(t, { onDisk: Array.from({ length: PIECES }, (_, i) => i) })
-  assert.equal(session.forgetPieces(handle, [0, 1]), null)
-  assert.equal(have(0), true)
+test('a seed forgets the listed pieces at priority 0 and reads finished', async (t) => {
+  const { rig, session, handle, bytes, have, dial } = await setup(t, { onDisk: Array.from({ length: PIECES }, (_, i) => i) })
+  await waitFor('the torrent to seed', () => session.status(handle)?.state === TORRENT_STATE.seeding)
+  const { announces, url } = await tracker(t)
+  session.addTrackers(handle, [url])
+  await waitFor('the first announce', () => announces.length)
+  assert.deepEqual(announces[0], { event: 'started', left: 0 })
+  // written while it seeds, so the engine ignores it until a forget puts it into effect
+  const plan = new Uint8Array(PIECES).fill(PRIORITY.normal).fill(PRIORITY.skip, 6, 8)
+  session.prioritizePieces(handle, plan)
+  const leech = await dial()
+  await waitFor('the engine to unchoke the leech', () => leech.unchoked)
+  // held reads of pieces 0 and 1 keep the requests after them queued, as in the first test
+  const read = rig.storage.read.bind(rig.storage)
+  let release
+  const held = new Promise((resolve) => { release = resolve })
+  t.after(() => release())
+  rig.storage.read = (id, file, offset, length) => (offset < 2 * PIECE
+    ? held.then(() => read(id, file, offset, length))
+    : read(id, file, offset, length))
+  for (const piece of [0, 1, 2]) for (const offset of blocksOf(piece)) leech.request(piece, offset, BLOCK)
+  for (const offset of blocksOf(4).slice(0, 4)) leech.request(4, offset, BLOCK)
+  await sleep(1500)
+
+  // nothing in range: it stays a seed, so the next call still sets priority 0
+  assert.deepEqual(session.forgetPieces(handle, [-1, PIECES]), { forgotten: 0, busy: 0 })
+  assert.deepEqual(session.forgetPieces(handle, [2, 3]), { forgotten: 2, busy: 0 })
+  assert.equal(have(2) || have(3), false, 'the bitfield still shows a forgotten piece')
+  assert.deepEqual(session.piecePriorities(handle), plan.fill(PRIORITY.skip, 2, 4))
+  await waitFor('the torrent to read finished', () => session.status(handle)?.state === TORRENT_STATE.finished)
+  assert.equal(session.status(handle).numPiecesHave, PIECES - 2)
+  assert.equal(have(2) || have(3), false, 'the engine still claims a forgotten piece')
+  await waitFor('lt_donthave for both pieces', () => leech.dontHave.length === 2, 10_000)
+  assert.deepEqual(leech.dontHave, [2, 3])
+  assert.equal(leech.closed, false, 'a peer that hears lt_donthave was dropped')
+  assert.deepEqual(leech.rejects, blocksOf(2).map((offset) => ({ piece: 2, offset, length: BLOCK })),
+    'not exactly the queued requests for the forgotten piece were rejected')
+  release()
+  // the engine takes one connection per address, and every peer here dials from 127.0.0.1
+  const gone = async (peer) => {
+    peer.close()
+    await waitFor('the peer to be gone', () => session.status(handle)?.numPeers === 0)
+  }
+  await gone(leech)
+
+  // the plan reached the engine with the first forget, so these stay skipped instead of downloading
+  assert.deepEqual(session.forgetPieces(handle, [6, 7]), { forgotten: 2, busy: 0 })
+  const forgotten = [2, 3, 6, 7]
+  const reannounce = async () => {
+    const from = announces.length
+    session.forceReannounce(handle)
+    await waitFor('the forced announce', () => announces.length > from)
+    return announces.at(-1)
+  }
+  // libtorrent sends paused for a finished torrent that is not a seed, by the is_seed() that also
+  // sets the seed flag of a DHT announce
+  assert.deepEqual(await reannounce(), { event: 'paused', left: forgotten.length * PIECE })
+
+  const resume = bdecode(Buffer.from(await session.saveResumeData(handle)))
+  assert.deepEqual([...resume.pieces].map((b) => b & 1), allBut(forgotten))
+  assert.deepEqual(forgotten.map((p) => resume.piece_priority[p]), forgotten.map(() => PRIORITY.skip))
+
+  const serve = (piece, offset, length) => bytes.subarray(piece * PIECE + offset, piece * PIECE + offset + length)
+  const first = await dial({ serve })
+  await sleep(1500)
+  assert.deepEqual(first.requests, [], 'the engine asked a seed for a forgotten piece')
+  assert.equal(session.status(handle).state, TORRENT_STATE.finished)
+  await gone(first)
+
+  const fd = fs.openSync(rig.storage.filePath(session.files(handle).storageIndex, 0), 'r+')
+  for (const p of forgotten) fs.writeSync(fd, Buffer.alloc(PIECE), 0, PIECE, p * PIECE)
+  fs.closeSync(fd)
+  session.prioritizePieces(handle, new Uint8Array(PIECES).fill(PRIORITY.normal))
+  const second = await dial({ serve })
+  await waitFor('the forgotten pieces once wanted', () => session.status(handle)?.state === TORRENT_STATE.seeding, 20_000)
+  assert.deepEqual(asked(second.requests), forgotten)
+  assert.equal(rig.metrics.alerts.hashFailed, 0)
+  assert.deepEqual(await reannounce(), { event: 'none', left: 0 })
+  assert.deepEqual(announces.filter((a) => a.event === 'completed'), [], 'a torrent added as a seed announced completed')
+  const st = session.status(handle)
+  assert.equal(st.paused, false, 'the torrent paused')
+  assert.equal(st.errorCode, 0, st.error)
+  const got = await session.read(handle, 0, 0, PIECES * PIECE)
+  assert.ok(Buffer.from(got).equals(bytes), 'the bytes differ from the fixture')
+})
+
+test('a seed forget drops a peer without lt_donthave, which reconnects to a bitfield without the pieces', async (t) => {
+  const { session, handle, dial } = await setup(t, { onDisk: Array.from({ length: PIECES }, (_, i) => i) })
+  await waitFor('the torrent to seed', () => session.status(handle)?.state === TORRENT_STATE.seeding)
+  const deaf = await dial({ donthave: false })
+  await waitFor('the engine to unchoke the peer', () => deaf.unchoked)
+  assert.equal(deaf.haveAll, true)
+
+  assert.deepEqual(session.forgetPieces(handle, [2, 3]), { forgotten: 2, busy: 0 })
+  await waitFor('the engine to drop the peer', () => deaf.closed, 10_000)
+  await waitFor('the peer to be gone', () => session.status(handle)?.numPeers === 0)
+  const again = await dial({ donthave: false })
+  await waitFor('the bitfield', () => again.bitfield || again.haveAll, 10_000)
+  assert.equal(again.haveAll, false, 'a new peer was told the engine has every piece')
+  assert.deepEqual(bitsOf(again.bitfield), allBut([2, 3]))
 })
 
 test('a torrent that is checking refuses, and keeps the piece once the check is done', async (t) => {
@@ -243,37 +357,74 @@ test('a piece being hashed is busy and kept, so it completes without downloading
   assert.ok(Buffer.from(await session.read(handle, 0, 0, PIECE)).equals(bytes.subarray(0, PIECE)), 'the bytes differ from the fixture')
 })
 
-test('a hybrid torrent forgets a piece and takes it back against its merkle tree', async (t) => {
-  const { pieceLength, kinds: { hybrid } } = MANIFEST.find((m) => m.case === 'pow2-pieces')
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lt-forget-v2-'))
-  // the last file stays off disk, so the check leaves a torrent that still has a picker
-  const onDisk = hybrid.files.slice(0, -1)
-  layOut(path.join(root, 'download', 'dl'), { files: onDisk })
-  const held = onDisk.reduce((n, f) => n + Math.ceil(f.size / pieceLength), 0)
-  const torrent = new Uint8Array(fs.readFileSync(path.join(FIXTURES, 'pow2-pieces.hybrid.torrent')))
-  const { rig, session, handle, have, dial } = await engine(t, root, torrent, held)
+const POW2 = MANIFEST.find((m) => m.case === 'pow2-pieces')
 
-  const geometry = session.files(handle)
-  // the v1 piece space, pads included, which is what a v1 peer is asked for
+/**
+ * An engine holding the fixture of `kind` (hybrid or v2) with `files` of it on disk. `piece` lies
+ * wholly inside a file of several pieces, so its merkle leaf sits among others; `serve` answers from
+ * the engine's piece space, pads included, which is what a peer is asked for.
+ */
+const pow2Setup = async (t, kind, files = POW2.kinds[kind].files) => {
+  const { pieceLength } = POW2
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lt-forget-v2-'))
+  layOut(path.join(root, 'download', 'dl'), { files })
+  const held = files.reduce((n, f) => n + Math.ceil(f.size / pieceLength), 0)
+  const torrent = new Uint8Array(fs.readFileSync(path.join(FIXTURES, `pow2-pieces.${kind}.torrent`)))
+  const e = await engine(t, root, torrent, held)
+  const geometry = e.session.files(e.handle)
   const space = Buffer.alloc(geometry.totalSize)
-  for (const f of hybrid.files) {
+  for (const f of POW2.kinds[kind].files) {
     contentFor(f.seed, f.size).copy(space, geometry.files.find((g) => g.path === f.path.join('/')).offset)
   }
   const many = geometry.files.findIndex((g) => g.path.endsWith('d-many-pieces.bin'))
   const { offset, size } = geometry.files[many]
-  // a piece wholly inside a file of several, so its merkle leaf sits among others
   const piece = offset / pieceLength + 1
+  /** What a storage that dropped the piece's bytes leaves behind. */
+  const dropPiece = () => {
+    const fd = fs.openSync(e.rig.storage.filePath(geometry.storageIndex, many), 'r+')
+    fs.writeSync(fd, Buffer.alloc(pieceLength), 0, pieceLength, piece * pieceLength - offset)
+    fs.closeSync(fd)
+  }
+  const serve = (p, at, length) => space.subarray(p * pieceLength + at, p * pieceLength + at + length)
+  const intact = async () => {
+    const got = await e.session.read(e.handle, many, 0, size)
+    assert.ok(Buffer.from(got).equals(space.subarray(offset, offset + size)), 'the file differs from the fixture')
+  }
+  return { ...e, geometry, piece, dropPiece, serve, intact }
+}
+
+test('a hybrid torrent forgets a piece and takes it back against its merkle tree', async (t) => {
+  // the last file stays off disk, so the check leaves a torrent that still has a picker
+  const { rig, session, handle, have, dial, geometry, piece, dropPiece, serve, intact } =
+    await pow2Setup(t, 'hybrid', POW2.kinds.hybrid.files.slice(0, -1))
   assert.deepEqual(session.forgetPieces(handle, [piece]), { forgotten: 1, busy: 0 })
   assert.equal(have(piece), false, 'the bitfield still shows the forgotten piece')
-  const fd = fs.openSync(rig.storage.filePath(geometry.storageIndex, many), 'r+')
-  fs.writeSync(fd, Buffer.alloc(pieceLength), 0, pieceLength, piece * pieceLength - offset)
-  fs.closeSync(fd)
+  dropPiece()
 
-  const seed = await dial({ serve: (p, at, length) => space.subarray(p * pieceLength + at, p * pieceLength + at + length) })
+  const seed = await dial({ serve })
   await waitFor('the torrent to complete', () => session.status(handle)?.state === TORRENT_STATE.seeding, 20_000)
-  assert.deepEqual([...new Set(seed.requests.map((r) => r.piece))].sort((a, b) => a - b), [piece, geometry.numPieces - 1])
+  assert.deepEqual(asked(seed.requests), [piece, geometry.numPieces - 1])
   assert.equal(rig.metrics.alerts.hashFailed, 0)
   assert.equal(session.status(handle).errorCode, 0)
-  const got = await session.read(handle, many, 0, size)
-  assert.ok(Buffer.from(got).equals(space.subarray(offset, offset + size)), 'the file differs from the fixture')
+  await intact()
 })
+
+// a v2-only torrent has no SHA-1 to fall back on, so there only the merkle check can pass the piece
+for (const kind of ['hybrid', 'v2']) {
+  test(`a ${kind} seed forgets a piece and takes it back once wanted, through a hash picker built again`, async (t) => {
+    const { rig, session, handle, have, dial, geometry, piece, dropPiece, serve, intact } = await pow2Setup(t, kind)
+    await waitFor('the torrent to seed', () => session.status(handle)?.state === TORRENT_STATE.seeding)
+    assert.deepEqual(session.forgetPieces(handle, [piece]), { forgotten: 1, busy: 0 })
+    assert.equal(have(piece), false, 'the bitfield still shows the forgotten piece')
+    await waitFor('the torrent to read finished', () => session.status(handle)?.state === TORRENT_STATE.finished)
+    dropPiece()
+
+    session.prioritizePieces(handle, new Uint8Array(geometry.numPieces).fill(PRIORITY.normal))
+    const seed = await dial({ serve })
+    await waitFor('the torrent to seed again', () => session.status(handle)?.state === TORRENT_STATE.seeding, 20_000)
+    assert.deepEqual(asked(seed.requests), [piece])
+    assert.equal(rig.metrics.alerts.hashFailed, 0)
+    assert.equal(session.status(handle).errorCode, 0)
+    await intact()
+  })
+}

@@ -4,11 +4,24 @@ Date: Mon, 19 Oct 2026 04:39:31 +0900
 Subject: [PATCH] feat: forget pieces a streaming storage dropped
 
 ---
+diff --git a/include/libtorrent/bt_peer_connection.hpp b/include/libtorrent/bt_peer_connection.hpp
+index f5f87c380..3162b7c16 100644
+--- a/include/libtorrent/bt_peer_connection.hpp
++++ b/include/libtorrent/bt_peer_connection.hpp
+@@ -194,6 +194,8 @@ namespace libtorrent {
+ 		bool packet_finished() const { return m_recv_buffer.packet_finished(); }
+ 
+ 		bool supports_holepunch() const { return m_holepunch_id != 0; }
++		// WASM patch, for forget_pieces
++		bool supports_dont_have() const { return m_dont_have_id != 0; }
+ #ifndef TORRENT_DISABLE_EXTENSIONS
+ 		void set_ut_pex(std::weak_ptr<ut_pex_peer_store> ut_pex)
+ 		{ m_ut_pex = std::move(ut_pex); }
 diff --git a/include/libtorrent/torrent.hpp b/include/libtorrent/torrent.hpp
-index 3468274c4..dec63502e 100644
+index 3468274c4..2d689b5a8 100644
 --- a/include/libtorrent/torrent.hpp
 +++ b/include/libtorrent/torrent.hpp
-@@ -877,6 +877,14 @@ namespace libtorrent {
+@@ -877,6 +877,16 @@ namespace libtorrent {
  			return m_picker->have_piece(index);
  		}
  
@@ -16,8 +29,10 @@ index 3468274c4..dec63502e 100644
 +		// becomes missing, its queued upload requests are rejected and peers are told through
 +		// lt_donthave. A partial piece with no block in flight loses its blocks; one with blocks
 +		// requested or writing, or that is hashing, passed but not flushed, or locked, is left alone
-+		// and counted in `busy`. Returns how many held pieces were forgotten, or -1 for a seed or a
-+		// torrent that is checking.
++		// and counted in `busy`. A seed, which keeps no picker and takes no priorities, gets a picker
++		// first, the listed pieces get priority 0, peers without lt_donthave are disconnected, and it
++		// reads finished afterwards. Returns how many held pieces were forgotten, or -1 for a torrent
++		// that is checking, in seed mode or has no metadata.
 +		int forget_pieces(std::vector<piece_index_t> const& pieces, int& busy);
 +
  #ifndef TORRENT_DISABLE_PREDICTIVE_PIECES
@@ -45,10 +60,10 @@ index c5523d1c2..9b5365a1b 100644
  
  			if (m_requests.empty())
 diff --git a/src/torrent.cpp b/src/torrent.cpp
-index 4f560cc7c..de17c5bbf 100644
+index 4f560cc7c..9bc15f893 100644
 --- a/src/torrent.cpp
 +++ b/src/torrent.cpp
-@@ -4521,6 +4521,59 @@ namespace {
+@@ -4521,6 +4521,85 @@ namespace {
  		return ret;
  	}
  
@@ -56,17 +71,31 @@ index 4f560cc7c..de17c5bbf 100644
 +	{
 +		TORRENT_ASSERT(is_single_thread());
 +		busy = 0;
-+		if (m_abort || !valid_metadata() || !has_picker()) return -1;
++		if (m_abort || m_seed_mode || !valid_metadata() || (!has_picker() && !m_have_all)) return -1;
 +		if (m_state == torrent_status::checking_files
 +			|| m_state == torrent_status::checking_resume_data) return -1;
 +
++		auto const in_range = [this](piece_index_t const index)
++			{ return index >= piece_index_t(0) && index < m_torrent_file->end_piece(); };
 +		bool const was_finished = is_finished();
++		// a seed keeps no picker and takes no priorities, so it gets one holding every piece (built
++		// with m_have_all clear, which need_picker() asserts) and the pieces to forget get priority 0
++		bool const seed = !has_picker();
++		if (seed)
++		{
++			if (std::none_of(pieces.begin(), pieces.end(), in_range)) return 0;
++			m_have_all = false;
++			need_picker();
++			m_picker->we_have_all();
++			for (piece_index_t const index : pieces)
++				if (in_range(index)) m_picker->set_piece_priority(index, dont_download);
++		}
 +		auto const queue = m_picker->get_download_queue();
 +		int forgotten = 0;
 +		bool restored = false;
 +		for (piece_index_t const index : pieces)
 +		{
-+			if (index < piece_index_t(0) || index >= m_torrent_file->end_piece()) continue;
++			if (!in_range(index)) continue;
 +			if (!m_picker->have_piece(index))
 +			{
 +				auto const it = std::find_if(queue.begin(), queue.end()
@@ -99,6 +128,18 @@ index 4f560cc7c..de17c5bbf 100644
 +			m_file_progress.init(picker(), m_torrent_file->files());
 +		}
 +		if (forgotten > 0 || restored) set_need_save_resume(torrent_handle::if_download_progress);
++		if (seed)
++		{
++			// a peer without lt_donthave still believes our HAVE_ALL, and only a new connection gets
++			// it the real bitfield
++			std::vector<peer_connection*> stale;
++			for (auto const p : m_connections)
++				if (p->type() == connection_type::bittorrent
++					&& !static_cast<bt_peer_connection*>(p)->supports_dont_have())
++					stale.push_back(p);
++			for (auto const p : stale) p->disconnect(errors::torrent_finished, operation_t::bittorrent);
++			set_state(torrent_status::finished);
++		}
 +		update_gauge();
 +		state_updated();
 +		update_peer_interest(was_finished);

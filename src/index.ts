@@ -1220,7 +1220,11 @@ export class Session {
    * its downloaded blocks. A partial piece is left alone and counted in `busy` while a block of it is
    * requested or being written, or while it is being hashed, has passed its hash but is not flushed
    * yet, or is locked; ask again later. Set the pieces to priority 0 first, or they simply download
-   * again.
+   * again. A torrent that has every piece ignores priorities, so there the forget itself sets the
+   * listed pieces to priority 0, in {@link piecePriorities} too, puts into effect the piece priorities
+   * written while it had every piece, disconnects the peers that do not speak lt_donthave so they
+   * reconnect to the real bitfield, and reads finished rather than seeding; prioritize the pieces
+   * again to download them back.
    *
    * Synchronous: on return the engine no longer claims the listed pieces and starts no new upload
    * read for them, and they leave {@link bitfield} at once rather than on the next state update. It
@@ -1230,13 +1234,15 @@ export class Session {
    * removal. Save the resume data before deleting: a restart from the previous blob would claim the
    * pieces again without checking them.
    *
-   * Returns null, changing nothing, for a torrent that has every piece (a seed keeps no picker), one
-   * that is checking, or a handle the engine does not know yet.
+   * Returns null, changing nothing, for a torrent that is checking or has no metadata yet, or a
+   * handle the engine does not know yet.
    */
   forgetPieces(handle: number, pieces: Iterable<number>): { forgotten: number, busy: number } | null {
     const list = [...pieces]
     // a state update captured before the forget, decoded after it, would put the pieces back
     this.drainAlerts()
+    const bf = this.bitfieldByHandle.get(handle)
+    const hadAll = !!bf && this.hasPieces(handle, 0, bf.numPieces - 1)
     const m = this.mod
     const ptr = m._malloc(list.length * 4 + 4)
     const busyPtr = ptr + list.length * 4
@@ -1245,11 +1251,17 @@ export class Session {
       m.HEAP32[busyPtr >> 2] = 0
       const forgotten = m._lt_torrent_forget_pieces(handle, ptr, list.length, busyPtr)
       if (forgotten < 0) return null
-      const bf = this.bitfieldByHandle.get(handle)
+      const busy = m.HEAP32[busyPtr >> 2]!
       if (bf) {
         for (const p of list) if (p >= 0 && p < bf.numPieces) bf.pieces[p >> 3]! &= ~(0x80 >> (p & 7))
       }
-      return { forgotten, busy: m.HEAP32[busyPtr >> 2]! }
+      const planned = hadAll && forgotten ? this.priosByHandle.get(handle) : undefined
+      if (planned) {
+        for (const p of list) if (p >= 0 && p < planned.length) planned[p] = PRIORITY.skip
+        // the engine dropped what was written while it had every piece
+        this.prioritizePieces(handle, planned)
+      }
+      return { forgotten, busy }
     } finally { m._free(ptr) }
   }
 

@@ -87,5 +87,4 @@ test('forgotten pieces leave the bitfield and download again intact, and busy on
   const all = await s.read(h, 0, 0, PIECES * MiB)
   assert.ok(Buffer.from(all).equals(bytes), 'the file differs from the fixture')
   assert.equal(rig.metrics.alerts.hashFailed, 0)
-  assert.equal(s.forgetPieces(h, [0, 1]), null, 'a finished seed forgot pieces')
 })

@@ -1,7 +1,7 @@
 // A peer that dials the engine and speaks the wire protocol by hand, with the fast extension
-// (BEP 6) and lt_donthave (BEP 54), so a test sees every message the engine sends it. Given a
-// `socket` (one end of a stream the engine holds the other end of) it speaks over that instead.
-// Given `metadata` it serves that too (BEP 9).
+// (BEP 6) and, unless told not to, lt_donthave (BEP 54), so a test sees every message the engine
+// sends it. Given a `socket` (one end of a stream the engine holds the other end of) it speaks over
+// that instead. Given `metadata` it serves that too (BEP 9).
 
 import crypto from 'node:crypto'
 import net from 'node:net'
@@ -10,7 +10,7 @@ import { bdecode, bencode } from './make-torrent.mjs'
 import { PROTOCOL } from './peer-handshake.mjs'
 
 const MSG = {
-  unchoke: 1, interested: 2, request: 6, piece: 7, haveAll: 14, haveNone: 15, reject: 16, extended: 20,
+  unchoke: 1, interested: 2, bitfield: 5, request: 6, piece: 7, haveAll: 14, haveNone: 15, reject: 16, extended: 20,
 }
 // the ids this peer asks the engine to use for the lt_donthave, ut_pex, ut_holepunch and ut_metadata messages it sends
 const DONT_HAVE_ID = 7
@@ -50,6 +50,12 @@ const u32s = (...values) => {
  */
 export class ScriptedPeer {
   unchoked = false
+  /** Whether the connection has closed, from either end. */
+  closed = false
+  /** Whether the engine said it has every piece (HAVE_ALL). */
+  haveAll = false
+  /** The engine's BITFIELD message, null until one arrives. */
+  bitfield = null
   /** Requests the engine sent, as { piece, offset, length }. */
   requests = []
   /** Rejects the engine sent for our requests. */
@@ -69,20 +75,24 @@ export class ScriptedPeer {
   #reqq
   #listenPort
   #metadata
+  #donthave
 
   /**
    * `reqq` is how many requests this peer says it takes at once, and `listenPort` the port it says
    * it can be dialled on (both BEP 10), 0 to say nothing. `metadata` is the bencoded info dictionary:
    * with it the peer says it holds the metadata, and answers every request for a piece of it.
+   * `donthave: false` leaves lt_donthave out of its extension handshake.
    */
-  constructor({ infoHash, port, serve = null, socket = null, reqq = 0, listenPort = 0, metadata = null }) {
-    this.infoHash = Buffer.from(infoHash, 'hex')
+  constructor({ infoHash, port, serve = null, socket = null, reqq = 0, listenPort = 0, metadata = null, donthave = true }) {
+    // a v2-only torrent's handshake carries its hash cut to 20 bytes
+    this.infoHash = Buffer.from(infoHash, 'hex').subarray(0, 20)
     this.port = port
     this.#serve = serve
     this.#socket = socket
     this.#reqq = reqq
     this.#listenPort = listenPort
     this.#metadata = metadata
+    this.#donthave = donthave
   }
 
   /**
@@ -96,6 +106,7 @@ export class ScriptedPeer {
       const socket = given ?? net.createConnection({ host: '127.0.0.1', port: this.port })
       this.#socket = socket
       socket.on('error', reject)
+      socket.on('close', () => { this.closed = true })
       const late = setTimeout(() => reject(new Error('no handshake from the engine within 20 s')), 20_000).unref()
       const open = () => socket.write(Buffer.concat([
         Buffer.from([PROTOCOL.length]),
@@ -117,7 +128,7 @@ export class ScriptedPeer {
           shookHands = true
           clearTimeout(late)
           socket.write(frame(MSG.extended, Buffer.concat([Buffer.from([0]), bencode({
-            m: { lt_donthave: DONT_HAVE_ID, ut_holepunch: HOLEPUNCH_ID, ut_pex: PEX_ID, ut_metadata: this.#metadata ? METADATA_ID : undefined },
+            m: { lt_donthave: this.#donthave ? DONT_HAVE_ID : undefined, ut_holepunch: HOLEPUNCH_ID, ut_pex: PEX_ID, ut_metadata: this.#metadata ? METADATA_ID : undefined },
             metadata_size: this.#metadata?.length,
             p: this.#listenPort || undefined,
             reqq: this.#reqq || undefined,
@@ -174,6 +185,8 @@ export class ScriptedPeer {
 
   #onMessage(id, payload) {
     if (id === MSG.unchoke) this.unchoked = true
+    else if (id === MSG.haveAll) this.haveAll = true
+    else if (id === MSG.bitfield) this.bitfield = Buffer.from(payload)
     else if (id === MSG.reject) {
       this.rejects.push({ piece: payload.readUInt32BE(0), offset: payload.readUInt32BE(4), length: payload.readUInt32BE(8) })
     } else if (id === MSG.extended && payload[0] === 0) {
