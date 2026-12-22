@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <string>
 #include <utility>
@@ -704,6 +705,9 @@ LT_API int lt_session_create() {
   // sequential mode, which runs the partial loop ahead of both sequential loops, so a half-finished
   // head piece stops losing to a fresh one further down the file.
   sp.set_bool(lt::settings_pack::prioritize_partial_pieces, true);
+  // After this many seconds libtorrent takes an auto-managed torrent out of upload mode, in case the full disk that put
+  // it there has room again. A storage error here pauses the torrent instead, so upload mode is only ever the caller's.
+  sp.set_int(lt::settings_pack::optimistic_disk_retry, std::numeric_limits<int>::max());
   sp.set_int(lt::settings_pack::unchoke_slots_limit, 32);
   // do not switch to peer_proportional: it rate-limits the TCP class (webseeds included), prefer_tcp leaves it uncapped
   sp.set_int(lt::settings_pack::mixed_mode_algorithm, lt::settings_pack::prefer_tcp);
