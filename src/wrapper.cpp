@@ -186,7 +186,6 @@ torrent_geometry const* geometry_for(std::uint32_t id) {
 // record ids avoid real libtorrent alert ids (5/41/45/67/68) and the 0xFFFFFFFx diagnostic sentinels; all ints little-endian
 constexpr std::uint32_t REC_TORRENT_READY = 0xF0000001u;
 constexpr std::uint32_t REC_STATE_UPDATE  = 0xF0000002u;
-constexpr std::uint32_t REC_READ_PIECE    = 0xF0000003u;
 constexpr std::uint32_t REC_RESUME_DATA   = 0xF0000004u;
 constexpr std::uint32_t REC_PEERS         = 0xF0000005u;
 constexpr std::uint32_t REC_TRACKERS      = 0xF0000006u;
@@ -337,19 +336,6 @@ void emit_state_update(lt::state_update_alert const* sua) {
       if (st.pieces.get_bit(i)) p[base + static_cast<std::size_t>(i / 8)] |= static_cast<std::uint8_t>(0x80u >> (i & 7));
     put_record(REC_STATE_UPDATE, p);
   }
-}
-
-void emit_read_piece(lt::read_piece_alert const* rpa) {
-  if (rpa->error) return;
-  std::uint32_t const hid = handle_id_for_hash(rpa->handle.info_hashes().get_best());
-  if (hid == 0) return;
-  std::vector<std::uint8_t> p;
-  auto u32 = [&](std::uint32_t v){ auto* b = reinterpret_cast<std::uint8_t*>(&v); p.insert(p.end(), b, b + 4); };
-  u32(hid);
-  u32(static_cast<std::uint32_t>(static_cast<int>(rpa->piece)));
-  u32(static_cast<std::uint32_t>(rpa->size));
-  p.insert(p.end(), rpa->buffer.get(), rpa->buffer.get() + rpa->size);
-  put_record(REC_READ_PIECE, p);
 }
 
 // 100.64.0.0/10, the range Session.addPeerStream (src/index.ts) takes its made-up addresses from.
@@ -826,27 +812,6 @@ LT_API int lt_diag_open_tcp() {
   }
 }
 
-LT_API int lt_diag_listen_full() {
-  if (!g_session) return -1;
-  try {
-    boost::asio::ip::tcp::acceptor acc(*g_session->ioc);
-    boost::system::error_code ec;
-    acc.open(boost::asio::ip::tcp::v4(), ec);
-    if (ec) return -100 - ec.value();
-    acc.set_option(boost::asio::ip::tcp::acceptor::reuse_address(true), ec);
-    boost::asio::ip::tcp::endpoint ep(boost::asio::ip::address_v4::any(), 6881);
-    acc.bind(ep, ec);
-    if (ec) return -200 - ec.value();
-    acc.listen(boost::asio::socket_base::max_listen_connections, ec);
-    if (ec) return -300 - ec.value();
-    int fd = acc.native_handle();
-    acc.close(ec);
-    return fd;
-  } catch (std::exception const& e) {
-    return -9999;
-  }
-}
-
 LT_API int lt_diag_open_udp() {
   try {
     if (!g_session) return -1;
@@ -868,40 +833,6 @@ LT_API int lt_diag_open_udp() {
 // lt_session_tick(). Nothing called it, so the deadlock sat waiting for the first person to reach
 // for it while debugging exactly the port question this file is about. The port is available in JS
 // without entering wasm at all, from the reservation: see Reachability.port in src/index.ts.
-
-// Reopens the listen sockets. Note this still does NOT move the listen port, and cannot be used to
-// correct one after the fact. An earlier version re-applied the same listen_interfaces string, which
-// apply_settings_pack_impl gates on setting_changed<std::string>() (session_impl.cpp:1562) and so
-// never reopened anything; calling reopen_network_sockets directly clears that gate but lands on a
-// second one, since partition_listen_sockets matches on original_port, captured BEFORE the bind, so
-// an unchanged interfaces string still leaves every socket matching and nothing is rebuilt.
-// Correcting the port late is not a supported operation, which is why it is reserved up front.
-// Empty flags rather than the default reopen_map_ports: UPnP and NAT-PMP are both off here
-// (settings above), so asking to remap ports would be work with nothing to map.
-LT_API void lt_diag_force_reopen() {
-  if (!g_session) return;
-  g_session->ses->reopen_network_sockets({});
-}
-
-LT_API int lt_diag_parse_interfaces(char const* str) {
-  if (!str) return -1;
-  std::vector<std::string> errors;
-  auto ifaces = lt::parse_listen_interfaces(std::string(str), errors);
-  for (auto const& e : errors) {
-    std::string msg = "parse-error: " + e;
-    g_pending_alerts.put_u32(0xFFFFFFF0u);
-    g_pending_alerts.put_u32(static_cast<std::uint32_t>(msg.size()));
-    g_pending_alerts.put_bytes(msg.data(), msg.size());
-  }
-  for (auto const& i : ifaces) {
-    std::string msg = "iface: device=" + i.device + " port=" + std::to_string(i.port)
-                    + " ssl=" + (i.ssl ? "1" : "0") + " local=" + (i.local ? "1" : "0");
-    g_pending_alerts.put_u32(0xFFFFFFF1u);
-    g_pending_alerts.put_u32(static_cast<std::uint32_t>(msg.size()));
-    g_pending_alerts.put_bytes(msg.data(), msg.size());
-  }
-  return static_cast<int>(ifaces.size());
-}
 
 LT_API int lt_diag_embedded_ca_count() { return g_session ? lt::aux::embedded_ca_cert_count : 0; }
 LT_API int lt_diag_extra_ca_count() { return g_session ? lt::aux::extra_ca_cert_count : 0; }
@@ -969,13 +900,6 @@ LT_API int lt_session_tick() {
   return static_cast<int>(ran);
 }
 
-// placeholder: asio exposes no "time to next timer", so max_ms is deliberately ignored and a fixed 250 returned; -1 means no upcoming timer (use a long sleep)
-LT_API int lt_session_next_timer_ms(int max_ms) {
-  if (!g_session) return -1;
-  (void)max_ms;
-  return 250;
-}
-
 LT_API void lt_session_pump_alerts() {
   if (!g_session) return;
   std::vector<lt::alert*> alerts;
@@ -983,7 +907,6 @@ LT_API void lt_session_pump_alerts() {
 
   for (auto* a : alerts) {
     if (auto* sua = lt::alert_cast<lt::state_update_alert>(a)) { emit_state_update(sua); continue; }
-    if (auto* rpa = lt::alert_cast<lt::read_piece_alert>(a)) { emit_read_piece(rpa); continue; }
     if (auto* srda = lt::alert_cast<lt::save_resume_data_alert>(a)) { emit_resume_data(srda); continue; }
     if (lt::alert_cast<lt::save_resume_data_failed_alert>(a)) { continue; }
     // both are replies to an explicit post_*, so they arrive only while a caller is asking; their
@@ -1073,8 +996,6 @@ LT_API int lt_session_remove_torrent_ex(std::uint32_t id, int delete_files) {
   return 0;
 }
 
-LT_API int lt_session_remove_torrent(std::uint32_t id) { return lt_session_remove_torrent_ex(id, 0); }
-
 // order matters: unset auto_managed first or the queue logic auto-resumes it
 LT_API int lt_torrent_pause(std::uint32_t id) {
   return on_torrent(id, [](lt::torrent_handle const& h) {
@@ -1122,37 +1043,9 @@ LT_API int lt_session_add_torrent_with_resume(
   return static_cast<int>(hid);
 }
 
-// POD-flat layout, read field by field via DataView in js/index.ts
-struct torrent_status_out {
-  std::int32_t  state;
-  std::int32_t  paused;
-  float         progress;
-  std::int64_t  total_download;
-  std::int64_t  total_upload;
-  std::int64_t  total_done;
-  std::int64_t  total_wanted;
-  std::int64_t  total_payload_download;
-  std::int64_t  total_payload_upload;
-  std::int32_t  download_rate;
-  std::int32_t  upload_rate;
-  std::int32_t  download_payload_rate;
-  std::int32_t  upload_payload_rate;
-  std::int32_t  num_peers;
-  std::int32_t  num_seeds;
-  std::int32_t  num_pieces;
-  std::int32_t  num_connections;
-  std::int32_t  has_metadata;
-};
-
 // never call h->status() instead: every synchronous libtorrent getter sync_calls an io_context that only runs when JS ticks
 LT_API int lt_torrent_post_status(std::uint32_t id) {
   return on_torrent(id, [](lt::torrent_handle const& h) { h.post_status(); });
-}
-
-// stub kept for ABI compatibility; always returns -1 in the async model
-LT_API int lt_torrent_status(std::uint32_t id, torrent_status_out* out) {
-  (void)id; (void)out;
-  return -1;
 }
 
 /**
@@ -1382,22 +1275,11 @@ LT_API int lt_torrent_set_download_limit(std::uint32_t id, std::int32_t bytes_pe
   return on_torrent(id, [bytes_per_second](lt::torrent_handle const& h) { h.set_download_limit(bytes_per_second); });
 }
 
-LT_API int lt_torrent_read_piece(std::uint32_t id, std::int32_t piece) {
+LT_API int lt_torrent_set_piece_deadline(std::uint32_t id, std::int32_t piece, std::int32_t deadline_ms) {
   if (!g_session) return -1;
   auto* h = lookup_handle(id);
   if (!h || !h->is_valid()) return -1;
-  h->read_piece(lt::piece_index_t{piece});
-  return 0;
-}
-
-LT_API int lt_torrent_set_piece_deadline(std::uint32_t id, std::int32_t piece,
-                                         std::int32_t deadline_ms, int alert_when_available) {
-  if (!g_session) return -1;
-  auto* h = lookup_handle(id);
-  if (!h || !h->is_valid()) return -1;
-  lt::deadline_flags_t flags{};
-  if (alert_when_available) flags = lt::torrent_handle::alert_when_available;
-  h->set_piece_deadline(lt::piece_index_t{piece}, deadline_ms, flags);
+  h->set_piece_deadline(lt::piece_index_t{piece}, deadline_ms);
   return 0;
 }
 

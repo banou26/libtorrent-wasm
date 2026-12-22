@@ -306,7 +306,6 @@ const utf8 = new TextDecoder()
 // Binary record ids the wrapper appends to the alert stream (see wrapper.cpp).
 const REC_TORRENT_READY = 0xf0000001
 const REC_STATE_UPDATE = 0xf0000002
-const REC_READ_PIECE = 0xf0000003
 const REC_RESUME_DATA = 0xf0000004
 const REC_PEERS = 0xf0000005
 const REC_TRACKERS = 0xf0000006
@@ -582,7 +581,6 @@ export class Session {
   private bitfieldByHandle = new Map<number, { pieces: Uint8Array, numPieces: number }>()
   private statusByHandle = new Map<number, TorrentStatus>()
   private pieceWaiters: PieceWaiter[] = []
-  private resumeByHandle = new Map<number, Uint8Array>()
   private resumeWaiters: ResumeWaiter[] = []
   // last answer per torrent, so a caller that polls gets the previous list rather than nothing
   // while the next post is still in flight
@@ -706,7 +704,6 @@ export class Session {
     this.filesByHandle.delete(handle)
     this.bitfieldByHandle.delete(handle)
     this.statusByHandle.delete(handle)
-    this.resumeByHandle.delete(handle)
     this.priosByHandle.delete(handle)
     this.deadlineRefs.delete(handle)
     return removed
@@ -958,7 +955,7 @@ export class Session {
     if (!this.hasPieces(handle, p0, p1)) {
       const deadlineMs = opts.deadlineMs === undefined ? 0 : opts.deadlineMs
       if (deadlineMs !== null) {
-        for (let p = p0; p <= p1; p++) this.mod._lt_torrent_set_piece_deadline(handle, p, deadlineMs, 0)
+        for (let p = p0; p <= p1; p++) this.mod._lt_torrent_set_piece_deadline(handle, p, deadlineMs)
         this.retainDeadlines(handle, p0, p1)
       }
       this.mod._lt_torrent_post_status(handle)
@@ -1039,7 +1036,7 @@ export class Session {
     // the ladder is the streaming half of this call, and a bulk transfer wants only the priorities:
     // see `deadlines` for what a deadline costs when nothing is waiting on a clock
     if (opts.deadlines !== false) {
-      for (const [piece, ms] of ladder) this.mod._lt_torrent_set_piece_deadline(handle, piece, ms, 0)
+      for (const [piece, ms] of ladder) this.mod._lt_torrent_set_piece_deadline(handle, piece, ms)
       this.windows.add(handle)
     } else {
       this.windows.delete(handle)
@@ -1093,7 +1090,7 @@ export class Session {
     this.windows.delete(handle)
     this.mod._lt_torrent_clear_piece_deadlines(handle)
     this.prioritizePieces(handle, prios)
-    for (let p = p0; p <= p1; p++) this.mod._lt_torrent_set_piece_deadline(handle, p, (p - p0) * DEFAULT_DEADLINE_STEP_MS, 0)
+    for (let p = p0; p <= p1; p++) this.mod._lt_torrent_set_piece_deadline(handle, p, (p - p0) * DEFAULT_DEADLINE_STEP_MS)
     this.reissueReadDeadlines(handle)
   }
 
@@ -1178,8 +1175,8 @@ export class Session {
     this.mod._lt_torrent_set_download_limit(handle, Math.max(0, Math.floor(bytesPerSecond)))
   }
 
-  setPieceDeadline(handle: number, piece: number, deadlineMs: number, alertWhenAvailable = false) {
-    this.mod._lt_torrent_set_piece_deadline(handle, piece, deadlineMs, alertWhenAvailable ? 1 : 0)
+  setPieceDeadline(handle: number, piece: number, deadlineMs: number) {
+    this.mod._lt_torrent_set_piece_deadline(handle, piece, deadlineMs)
   }
 
   /** Drops EVERY deadline on the torrent and leaves those pieces at priority 1, not the default 4.
@@ -1384,7 +1381,7 @@ export class Session {
   private reissueReadDeadlines(handle: number) {
     const refs = this.deadlineRefs.get(handle)
     if (!refs) return
-    for (const piece of refs.keys()) this.mod._lt_torrent_set_piece_deadline(handle, piece, 0, 0)
+    for (const piece of refs.keys()) this.mod._lt_torrent_set_piece_deadline(handle, piece, 0)
   }
 
   /** Ask the engine to post a fresh status update (→ state_update record). */
@@ -1525,7 +1522,6 @@ export class Session {
         else if (type === REC_RESUME_DATA) this.decodeResumeData(view, off, len)
         else if (type === REC_PEERS) this.decodePeers(view, off)
         else if (type === REC_TRACKERS) this.decodeTrackers(view, off)
-        else if (type === REC_READ_PIECE) { /* fallback path - no MVP consumer */ }
         else {
           const alert = { type, message: m.UTF8ToString(start + off, len) }
           this.observeReachability(alert.message)
@@ -1684,7 +1680,6 @@ export class Session {
     const handle = view.getUint32(off, true)
     const data = new Uint8Array(len - 4)
     data.set(new Uint8Array(view.buffer, view.byteOffset + off + 4, len - 4))
-    this.resumeByHandle.set(handle, data)
     this.resumeWaiters = this.resumeWaiters.filter(w => {
       if (w.handle !== handle) return true
       clearTimeout(w.timer); w.resolve(data); return false

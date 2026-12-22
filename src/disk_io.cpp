@@ -728,16 +728,6 @@ private:
     return i < m_storages.size() ? &m_storages[i] : nullptr;
   }
 
-  void map_piece(storage_index_t idx, piece_index_t piece, int start_offset,
-                 int& file_index, std::int64_t& file_offset) const {
-    auto* se = storage_at(idx);
-    if (!se) { file_index = -1; file_offset = 0; return; }
-    auto slices = se->fs->map_block(piece, start_offset, 1);
-    if (slices.empty()) { file_index = -1; file_offset = 0; return; }
-    file_index  = static_cast<int>(slices.front().file_index);
-    file_offset = slices.front().offset;
-  }
-
   void notify_js_new(int storage_id) {
     auto const& se = m_storages[storage_id];
     std::string json = "[";

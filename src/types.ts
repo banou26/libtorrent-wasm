@@ -39,7 +39,6 @@ export interface LtModule {
   _lt_session_add_magnet(magnet: number, savePath: number): number
   _lt_session_add_torrent_file(buf: number, len: number, savePath: number): number
   _lt_session_add_torrent_with_resume(buf: number, len: number, savePath: number): number
-  _lt_session_remove_torrent(handle: number): number
   _lt_session_remove_torrent_ex(handle: number, deleteFiles: number): number
 
   _lt_torrent_pause(handle: number): number
@@ -48,7 +47,6 @@ export interface LtModule {
   _lt_set_log(on: number): void
   _lt_torrent_save_resume_data(handle: number): number
 
-  _lt_torrent_status(handle: number, out: number): number
   _lt_torrent_post_status(handle: number): number
   _lt_torrent_post_peers(handle: number): number
   _lt_torrent_post_trackers(handle: number): number
@@ -67,8 +65,7 @@ export interface LtModule {
   _lt_torrent_queue_position(handle: number, where: number): number
   _lt_torrent_set_upload_limit(handle: number, bytesPerSecond: number): number
   _lt_torrent_set_download_limit(handle: number, bytesPerSecond: number): number
-  _lt_torrent_read_piece(handle: number, piece: number): number
-  _lt_torrent_set_piece_deadline(handle: number, piece: number, deadlineMs: number, alertWhenAvailable: number): number
+  _lt_torrent_set_piece_deadline(handle: number, piece: number, deadlineMs: number): number
   _lt_torrent_clear_piece_deadlines(handle: number): number
   _lt_torrent_reset_piece_deadline(handle: number, piece: number): number
   _lt_torrent_prioritize_pieces(handle: number, priosPtr: number, count: number): number

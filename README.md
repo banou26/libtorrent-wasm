@@ -117,7 +117,7 @@ discards partial blocks from peers that were merely slow.
 | `clearStreamWindow(handle)` | Drop the plan, everything back to normal, sequential off. |
 | `read(handle, fileIndex, offset, len, opts?)` | Await a byte range. Clamps to EOF; `{ timeoutMs, signal, deadlineMs }`. |
 | `setSequential(handle, on)` | The `sequential_download` flag on its own. |
-| `setPieceDeadline(handle, piece, ms, alertWhenAvailable?)` | One deadline. `ms` is relative to now. |
+| `setPieceDeadline(handle, piece, ms)` | One deadline. `ms` is relative to now. |
 | `resetPieceDeadline(handle, piece)` | Retire one deadline, leaving the rest. |
 | `cancelPieceRequests(handle, piece)` | Take a piece back from peers sitting on it. See below. |
 | `forgetPieces(handle, pieces)` | Stop claiming pieces whose bytes the storage drops (patch 0010). `{ forgotten, busy }`, or null while checking. A seed sets them to priority 0 itself, drops peers without lt_donthave, and reads finished. |

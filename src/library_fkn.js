@@ -1134,18 +1134,6 @@ addToLibrary({
     return ready
   },
 
-  // unused hook, not the live DNS path (that is js_resolver_async + the C++ resolver): this synthesized addrinfo is a placeholder returning the input for the WebVPN server to resolve on connect
-  $FKN_resolve__deps: ['$FKN'],
-  $FKN_resolve(hostPtr, port, isV6) {
-    const ai = _malloc(48 + 28)
-    const sa = ai + 48
-    HEAPU16[sa >> 1] = isV6 ? 10 : 2
-    HEAPU8[sa + 2] = (port >> 8) & 0xff
-    HEAPU8[sa + 3] = port & 0xff
-    for (let i = 4; i < 28; i++) HEAPU8[sa + i] = 0
-    return ai
-  },
-
   // the C++ side calls js_disk_* via extern "C", so these names are a contract
   js_disk_new_storage__deps: ['$FKN'],
   js_disk_new_storage(id, savePathPtr, fileListPtr, fileListLen) {
