@@ -309,9 +309,10 @@ void emit_state_update(lt::state_update_alert const* sua) {
     i32(st.num_pieces);
     // fractional availability: how many complete copies the connected swarm adds up to
     f32(st.distributed_copies);
-    // seconds, as libtorrent counts them: active includes seeding, seeding is the tail after finishing
+    // seconds, as libtorrent counts them: active includes the tail after finishing. Its seeding_duration would be 0
+    // for a torrent with a piece left out
     i32(static_cast<std::int32_t>(st.active_duration.count()));
-    i32(static_cast<std::int32_t>(st.seeding_duration.count()));
+    i32(static_cast<std::int32_t>(st.finished_duration.count()));
     // unix seconds, 0 when it has not happened
     i64(static_cast<std::int64_t>(st.added_time));
     i64(static_cast<std::int64_t>(st.completed_time));

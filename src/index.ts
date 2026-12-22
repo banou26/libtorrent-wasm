@@ -153,7 +153,7 @@ export interface TorrentStatus {
    * combination of the peers currently reachable holds the whole torrent.
    */
   availability: number
-  /** Seconds this torrent has been running, and of those, seconds spent seeding. */
+  /** Seconds this torrent has been running, and of those, seconds with every piece it wants. */
   activeSeconds: number
   seedingSeconds: number
   /** Unix seconds, or 0 for something that has not happened. */
