@@ -4,6 +4,20 @@ Date: Mon, 19 Oct 2026 04:39:31 +0900
 Subject: [PATCH] feat: forget pieces a streaming storage dropped
 
 ---
+diff --git a/include/libtorrent/aux_/merkle_tree.hpp b/include/libtorrent/aux_/merkle_tree.hpp
+index 3057d2aec..4584d6d49 100644
+--- a/include/libtorrent/aux_/merkle_tree.hpp
++++ b/include/libtorrent/aux_/merkle_tree.hpp
+@@ -116,6 +116,9 @@ struct TORRENT_EXTRA_EXPORT merkle_tree
+ 	// returns true if all block hashes in the specified range have been verified
+ 	bool blocks_verified(int block_idx, int num_blocks) const;
+ 
++	// WASM patch, for forget_pieces: drops the block hashes in the range that nothing has proven
++	void clear_unverified(int block_idx, int num_blocks);
++
+ 	bool load_piece_layer(span<char const> piece_layer);
+ 
+ 	// the leafs in "tree" must be block hashes (i.e. leaf hashes in the this
 diff --git a/include/libtorrent/bt_peer_connection.hpp b/include/libtorrent/bt_peer_connection.hpp
 index 32e6153b3..fe07dad91 100644
 --- a/include/libtorrent/bt_peer_connection.hpp
@@ -38,6 +52,25 @@ index 3aa75b7d4..21243792c 100644
  #ifndef TORRENT_DISABLE_PREDICTIVE_PIECES
  		// a predictive piece is a piece that we might
  		// not have yet, but still announced to peers, anticipating that
+diff --git a/src/merkle_tree.cpp b/src/merkle_tree.cpp
+index 4d1fcf4d9..a01c75d1d 100644
+--- a/src/merkle_tree.cpp
++++ b/src/merkle_tree.cpp
+@@ -997,6 +997,14 @@ namespace {
+ 		return false;
+ 	}
+ 
++	void merkle_tree::clear_unverified(int const block_idx, int const num_blocks)
++	{
++		// every other mode holds proven hashes only
++		if (m_mode != mode_t::full_tree) return;
++		for (int i = block_idx; i < block_idx + num_blocks; ++i)
++			if (!m_block_verified.get_bit(i)) m_tree[block_layer_start() + i].clear();
++	}
++
+ 	void merkle_tree::allocate_full()
+ 	{
+ 		if (m_mode == mode_t::full_tree) return;
 diff --git a/src/piece_picker.cpp b/src/piece_picker.cpp
 index ffc6e6085..1da8504ac 100644
 --- a/src/piece_picker.cpp
@@ -52,10 +85,10 @@ index ffc6e6085..1da8504ac 100644
  		m_reverse_cursor = piece_index_t{0};
  		m_num_have = num_pieces();
 diff --git a/src/torrent.cpp b/src/torrent.cpp
-index 2af129d0a..5bda65a40 100644
+index 2af129d0a..d5a363320 100644
 --- a/src/torrent.cpp
 +++ b/src/torrent.cpp
-@@ -4575,6 +4575,86 @@ namespace {
+@@ -4575,6 +4575,100 @@ namespace {
  		return ret;
  	}
  
@@ -69,6 +102,18 @@ index 2af129d0a..5bda65a40 100644
 +
 +		auto const in_range = [this](piece_index_t const index)
 +			{ return index >= piece_index_t(0) && index < m_torrent_file->end_piece(); };
++		// The block hashes of data that is gone would pass once a peer proves the hash of their piece,
++		// and add_hashes() takes a hybrid torrent's piece that passes and is not held for one whose v1
++		// and v2 hashes disagree: the torrent errors and lets go of every piece.
++		auto const clear_hashes = [this](piece_index_t const index)
++		{
++			file_storage const& fs = m_torrent_file->orig_files();
++			file_index_t const file = fs.file_index_at_piece(index);
++			if (m_merkle_trees.empty() || fs.pad_file_at(file)) return;
++			m_merkle_trees[file].clear_unverified(
++				static_cast<int>(index - fs.piece_index_at_file(file)) * fs.blocks_per_piece()
++				, fs.blocks_in_piece2(index));
++		};
 +		bool const was_finished = is_finished();
 +		// a seed keeps no picker and takes no priorities, so it gets one holding every piece (built
 +		// with m_have_all clear, which need_picker() asserts) and the pieces to forget get priority 0
@@ -101,10 +146,12 @@ index 2af129d0a..5bda65a40 100644
 +					continue;
 +				}
 +				m_picker->restore_piece(index);
++				clear_hashes(index);
 +				restored = true;
 +				continue;
 +			}
 +			m_picker->we_dont_have(index);
++			clear_hashes(index);
 +			++forgotten;
 +			for (auto c : m_connections)
 +			{

@@ -1224,7 +1224,7 @@ rerun `make apply-patches`; rejected hunks must be reconciled manually.
 | 0007 | The UDP drain takes WASI's `EAGAIN` for "queue empty" too, so the read is armed again. |
 | 0008 | The uTP receive buffer capacity is a session-wide runtime setting. |
 | 0009 | A late time-critical piece is rescued before the first one completes. |
-| 0010 | `forget_pieces`, for a streaming storage that dropped a piece's bytes. |
+| 0010 | `forget_pieces`, for a streaming storage that dropped a piece's bytes. It lets go of the piece's block hashes as well where nothing has proven them. Kept, they passed once a peer gave the hash of their piece, and a hybrid torrent from a magnet took that for v1 and v2 hashes that disagree, stopped with an error and let go of every piece. |
 | 0011 | Peer exchange neither sends local addresses, which mean nothing to a peer outside that network, nor takes them from a peer. That covers the addresses `addPeerStream` makes up, and the local addresses a stream peer could otherwise name for the engine to dial. |
 | 0013 | A peer the engine dialled on an `addPeerStream` address is read as having no `ut_holepunch`, so no holepunch message goes to it and none from it is acted on. Asked for a rendezvous, a libtorrent 2.1 remote tells the peer we could not reach our address, and that peer then leaves our stream to it silent. Asked by one, the engine would tell an ordinary peer to connect to the made-up address. A peer that dialled in from `100.64.0.0/10` is an ordinary one and keeps its holepunch. |
 | 0014 | A uTP socket names the last sequence number it received, which the reset sent when the relay comes back has to acknowledge for a libtorrent remote to take it. |
