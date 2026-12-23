@@ -622,11 +622,16 @@ static std::int32_t g_upload_rate_limit = 0;
 // limiter was never applied to.
 static bool g_limit_local_peers = true;
 
-// How many seconds of blocks each peer has on order. Safe on a live session, as below.
-LT_API void lt_session_set_request_queue_time(std::int32_t seconds) {
+// Whether somebody waits for what comes next, in any torrent. Each peer then has one second of blocks on order and not three, as
+// what they wait for stands behind them all, and nothing is set aside for a single peer. Otherwise one that can send a whole
+// piece within 20 s gets up to 8 MiB in a row to itself, and the film's next pieces come only as fast as that one peer sends.
+LT_API void lt_session_set_reading(std::int32_t reading) {
   if (!g_session || !g_session->ses) return;
   lt::settings_pack sp;
-  sp.set_int(lt::settings_pack::request_queue_time, seconds);
+  // libtorrent's own numbers without a reader
+  sp.set_int(lt::settings_pack::request_queue_time, reading ? 1 : 3);
+  sp.set_int(lt::settings_pack::whole_pieces_threshold, reading ? 0 : 20);
+  // safe on a live session, as below
   g_session->ses->apply_settings(std::move(sp));
 }
 

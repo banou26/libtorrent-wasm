@@ -1,5 +1,6 @@
-// How far ahead a peer is asked. Three seconds of what it sends, libtorrent's own number, keep a far peer busy. While somebody
-// reads it is one, since a piece they wait for stands behind all of it.
+// What a peer has on order. Three seconds of what it sends, libtorrent's own number, keep a far peer busy. While somebody reads
+// it is one, since a piece they wait for stands behind all of it, and no more than that is set aside for it, since no other
+// peer is asked for those blocks.
 
 import assert from 'node:assert/strict'
 import test from 'node:test'
@@ -15,7 +16,7 @@ test('a peer has three seconds of blocks to send, and one while somebody reads',
   const { session, running } = await startEngine(defer, fx.root)
   const handle = await running(session.addTorrentFile(fx.meta.torrent, '/dl'))
   const [ours, theirs] = streamPipe()
-  // counted here: what the engine calls on order is also what it has only set aside for a peer
+  // counted here, as what the engine calls on order is also what it has set aside for the peer and not asked for yet
   const waiting = []
   const seed = new ScriptedPeer({ infoHash: fx.meta.infoHash, socket: theirs, serve: (...block) => { waiting.push(block); return null } })
   const open = seed.connect()
@@ -38,10 +39,13 @@ test('a peer has three seconds of blocks to send, and one while somebody reads',
   await sleep(14_000)
   const plain = await ahead()
   session.setStreamWindow(handle, [{ fileIndex: 0, offset: 40 * MiB }])
-  await sleep(6000)
+  await sleep(4000)
+  let most = 0
+  for (let i = 0; i < 20; i++) { most = Math.max(most, (await session.peers(handle))[0].requestsInFlight / PER_SECOND); await sleep(100) }
   const reading = await ahead()
   session.clearStreamWindow(handle)
   await sleep(3000)
   const after = await ahead()
   assert.ok(plain > 2 && plain < 3.5 && reading > 0.5 && reading < 1.6 && after > 2 && after < 3.5, `${plain}, then ${reading}, then ${after} seconds`)
+  assert.ok(most < 2.5, `${most} seconds set aside for one peer while somebody reads`)
 })

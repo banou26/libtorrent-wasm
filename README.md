@@ -44,7 +44,9 @@ pieces, the requests for those outside the new window are cancelled at every
 peer, or what is needed now would wait behind them. For the same reason each
 peer has one second of blocks on order while any torrent has a window with
 deadlines, and libtorrent's three otherwise, which a far peer needs to stay
-busy.
+busy. And no run of pieces is set aside for one peer then, which libtorrent does
+for up to 8 MiB: with 60 peers, 8 s after a jump, 290 pieces were here in a row,
+not 110.
 
 `read()` resolves once the covering pieces have landed and rejects after 60 s
 (`timeoutMs`) rather than waiting forever. Placing a deadline also raises the

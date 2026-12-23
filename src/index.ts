@@ -1061,15 +1061,14 @@ export class Session {
   }
 
   /**
-   * Notes a torrent's window, or with none that it has gone. A piece somebody waits for stands behind everything its peer
-   * has on order, so that is one second's worth while anybody reads. Without a reader it is libtorrent's three, as one
-   * let peers run idle: a plain download from peers 600 ms away took 13 % longer.
+   * Notes a torrent's window, or with none that it has gone. While anybody reads, peers have less on order. Not always: a
+   * plain download from peers 600 ms away took 13 % longer with that.
    */
   private noteWindow(handle: number, ladder?: ReadonlyMap<number, number>) {
     const read = this.windows.size > 0
     if (ladder) this.windows.set(handle, ladder)
     else this.windows.delete(handle)
-    if (read !== (this.windows.size > 0)) this.mod._lt_session_set_request_queue_time(read ? 3 : 1)
+    if (read !== (this.windows.size > 0)) this.mod._lt_session_set_reading(Number(!read))
   }
 
   /**

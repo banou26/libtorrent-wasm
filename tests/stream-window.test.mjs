@@ -52,7 +52,7 @@ const makeModule = () => {
     _lt_alerts_size: () => alertLen,
     _lt_alerts_data: () => ALERTS_AT,
     _lt_alerts_clear: () => { alertLen = 0 },
-    _lt_session_set_request_queue_time: (seconds) => log('queue_time', seconds),
+    _lt_session_set_reading: (reading) => log('reading', reading),
     _lt_torrent_post_status: (h) => log('post_status', h),
     _lt_torrent_set_sequential: (h, on) => log('set_sequential', h, on),
     _lt_torrent_set_piece_deadline: (h, p, ms, keep) => log('set_deadline', h, p, ms, keep),
@@ -486,11 +486,11 @@ test('clearStreamWindow and prioritizeRange clear before they write, like setStr
   } finally { session.destroy() }
 })
 
-test('each peer has a second of blocks on order while anybody reads, and three when nobody does', async () => {
+test('the engine is told when the first reader comes and when the last one goes', async () => {
   const { mod, session } = await setup()
   mod.pushRecord(REC_TORRENT_READY, torrentReady({ handle: 2, pieceLength: 1024, files: [{ path: 'b.mkv', size: 100 * 1024 }] }).bytes)
   session.popAlerts()
-  const told = () => mod.calls.splice(0).filter((c) => c.name === 'queue_time').map((c) => c.args[0])
+  const told = () => mod.calls.splice(0).filter((c) => c.name === 'reading').map((c) => c.args[0])
   const plan = (handle, offset, opts) => session.setStreamWindow(handle, [{ fileIndex: 0, offset }], opts)
   try {
     plan(1, 0, { deadlines: false })
@@ -502,7 +502,7 @@ test('each peer has a second of blocks on order while anybody reads, and three w
     session.clearStreamWindow(1)
     assert.deepEqual(told(), [], 'one of two gone')
     session.removeTorrent(2)
-    assert.deepEqual(told(), [3], 'the other gone with its torrent')
+    assert.deepEqual(told(), [0], 'the other gone with its torrent')
   } finally { session.destroy() }
 })
 
