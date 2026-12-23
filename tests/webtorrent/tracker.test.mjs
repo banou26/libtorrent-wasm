@@ -270,6 +270,43 @@ test('the wait before a reconnect carries up to a quarter of jitter', async t =>
   rig.tracker.close()
 })
 
+test('a tracker that waits is tried at once when the browser is online again, and then from 10 s on', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.mock.method(Math, 'random', () => 0)
+  const browser = new EventTarget()
+  for (const name of ['addEventListener', 'removeEventListener']) globalThis[name] = browser[name].bind(browser)
+  t.after(() => { delete globalThis.addEventListener; delete globalThis.removeEventListener })
+  const online = async () => { browser.dispatchEvent(new Event('online')); await turn() }
+  const rig = await connect()
+  const opens = () => rig.WebSocket.opened.length
+
+  await online()
+  assert.equal(opens(), 1, 'a socket that is open stays as it is')
+
+  rig.server.refusing = true
+  rig.server.drop()
+  await turn()
+  for (const seconds of [10, 20, 40, 80, 160, 320]) { t.mock.timers.tick(seconds * 1000); await turn() }
+  assert.equal(opens(), 7)
+  await online()
+  assert.equal(opens(), 8, 'not tried when the browser came online')
+  t.mock.timers.tick(10_000)
+  await turn()
+  assert.equal(opens(), 9, 'the waits did not start over')
+
+  rig.server.refusing = false
+  await online()
+  assert.equal(rig.tracker.connected, true)
+  t.mock.timers.tick(3_600_000)
+  await online()
+  assert.equal(opens(), 10, 'the socket that came back was replaced')
+  rig.server.drop()
+  await turn()
+  rig.tracker.close()
+  await online()
+  assert.equal(opens(), 10, 'a closed tracker came back')
+})
+
 test('close ends the socket for good: no reconnect and no more events', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const rig = await connect()

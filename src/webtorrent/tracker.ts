@@ -2,7 +2,10 @@
 export const ANNOUNCE_MIN_S = 60
 export const ANNOUNCE_MAX_S = 600
 
-/** A lost socket is opened again after the first, doubling up to the second, plus up to a quarter of jitter. */
+/**
+ * A lost socket is opened again after the first, doubling up to the second, plus up to a quarter of jitter, and at once
+ * when the browser is online again.
+ */
 export const RECONNECT_MIN_MS = 10_000
 export const RECONNECT_MAX_MS = 600_000
 
@@ -101,6 +104,7 @@ export class Tracker {
   private losses = 0
 
   constructor(readonly url: string, private readonly WebSocket: WebSocketClass) {
+    globalThis.addEventListener?.('online', this.retryNow)
     this.connect()
   }
 
@@ -136,6 +140,7 @@ export class Tracker {
   }
 
   close() {
+    globalThis.removeEventListener?.('online', this.retryNow)
     clearTimeout(this.retry)
     const socket = this.socket
     this.socket = null
@@ -151,7 +156,15 @@ export class Tracker {
     return true
   }
 
+  private readonly retryNow = () => {
+    if (this.retry === undefined) return
+    clearTimeout(this.retry)
+    this.losses = 0
+    this.connect()
+  }
+
   private connect() {
+    this.retry = undefined
     let socket: WebSocketLike
     try {
       socket = new this.WebSocket(this.url)
