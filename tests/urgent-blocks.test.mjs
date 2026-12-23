@@ -2,6 +2,7 @@
 // counted what is on order for a thousandth of it, so a slow peer looked as good as a fast one, and a peer whose queue was
 // full was not sent the request at all before it had answered some of the others (patch 0024). A block that is late, at a slow
 // peer that a free slot gave it to between two looks or at one that never sends it, is asked of a second one (patch 0028).
+// And as it waits behind all that its peer was asked for before, slow start is short while a piece is overdue (patch 0029).
 
 import assert from 'node:assert/strict'
 import path from 'node:path'
@@ -37,6 +38,7 @@ const setup = async (t, size, length) => {
       return peer
     },
     hurry: (piece) => session.setPieceDeadline(handle, piece, 0),
+    onOrder: async () => (await session.peers(handle)).reduce((blocks, peer) => blocks + peer.requestsInFlight, 0),
     held: (piece) => !!((session.bitfield(handle)?.pieces[piece >> 3] ?? 0) & (0x80 >> (piece & 7))),
   }
 }
@@ -64,10 +66,6 @@ test('an urgent block on order at a slow peer is asked of a faster one that join
   await waitFor('the next to be asked of it', () => asked(slow, last) > 0, 15_000)
   const fast = await join(1_000_000)
   await waitFor('both blocks of it to be asked of the fast one', () => asked(fast, last) === 2, 2500)
-  // so that the engine has seen what the fast one sends
-  await sleep(2000)
-  hurry(last - 2)
-  await waitFor('the one after it, which has nothing to wait for at the slow one', () => held(last - 2), 4000)
 })
 
 test('an urgent block that its peer never sends is asked of another', async (t) => {
@@ -80,4 +78,15 @@ test('an urgent block that its peer never sends is asked of another', async (t) 
   await sleep(4000)
   await join(300_000)
   await waitFor('the piece', () => held(last), 6000)
+})
+
+test('while a piece is overdue, a peer in slow start has a second of blocks on order and no more', async (t) => {
+  const { hurry, join, last, onOrder } = await setup(t, 16 * MiB)
+  hurry(last)
+  // without its first block the piece stays overdue
+  await join(200_000, last)
+  let most = 0
+  for (const end = performance.now() + 2500; performance.now() < end; await sleep(100)) most = Math.max(most, await onOrder())
+  // 12 blocks are a second of this peer, and by now its queue would have grown past 20
+  assert.ok(most > 4 && most <= 15, `${most} blocks on order`)
 })

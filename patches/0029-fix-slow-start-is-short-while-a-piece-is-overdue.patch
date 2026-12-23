@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Banou <me@banou.dev>
+Date: Thu, 24 Dec 2026 00:00:00 +0900
+Subject: [PATCH] fix: slow start is short while a piece is overdue
+
+---
+diff --git a/include/libtorrent/peer_connection.hpp b/include/libtorrent/peer_connection.hpp
+index 5959444aa..ecb66747b 100644
+--- a/include/libtorrent/peer_connection.hpp
++++ b/include/libtorrent/peer_connection.hpp
+@@ -551,6 +551,10 @@ namespace aux {
+ 
+ 		bool failed() const override { return m_failed; }
+ 
++		// whether its queue grows with every block it sends, as nobody knows yet how
++		// fast it is
++		bool in_slow_start() const { return m_slow_start; }
++
+ 		int desired_queue_size() const
+ 		{
+ 			// this peer is in end-game mode we only want
+diff --git a/include/libtorrent/torrent.hpp b/include/libtorrent/torrent.hpp
+index 7ad94a3a1..fd34932ca 100644
+--- a/include/libtorrent/torrent.hpp
++++ b/include/libtorrent/torrent.hpp
+@@ -1339,6 +1339,17 @@ namespace libtorrent {
+ #endif
+ 		}
+ 
++		// whether the most urgent piece is past its deadline
++		bool time_critical_overdue() const
++		{
++#ifndef TORRENT_DISABLE_STREAMING
++			return !m_time_critical_pieces.empty()
++				&& m_time_critical_pieces.front().deadline <= aux::time_now();
++#else
++			return false;
++#endif
++		}
++
+ 		int get_suggest_pieces(std::vector<piece_index_t>& p
+ 			, typed_bitfield<piece_index_t> const& bits
+ 			, int const n)
+diff --git a/src/request_blocks.cpp b/src/request_blocks.cpp
+index 39213a5fc..d65ac2606 100644
+--- a/src/request_blocks.cpp
++++ b/src/request_blocks.cpp
+@@ -84,9 +84,18 @@ namespace libtorrent {
+ 
+ 		bool const time_critical_mode = t.num_time_critical_pieces() > 0;
+ 
+-		// in time critical mode, only have 1 outstanding request at a time
+-		// via normal requests
+-		int const desired_queue_size = c.desired_queue_size();
++		int desired_queue_size = c.desired_queue_size();
++		if (t.time_critical_overdue() && c.in_slow_start())
++		{
++			// an urgent block waits at its peer behind the ordinary ones asked for before
++			// it. So while a piece is overdue, slow start stops at the queue a peer of
++			// this speed has after it, see update_desired_queue_size()
++			int const queue_time = t.settings().get_int(settings_pack::request_queue_time);
++			std::int64_t const block_time = std::max(std::int64_t(1)
++				, std::int64_t(total_milliseconds(c.time_to_send(t.block_size()))));
++			desired_queue_size = std::min(desired_queue_size
++				, std::max(2, int(queue_time * 1000 / block_time)));
++		}
+ 
+ 		int num_requests = desired_queue_size
+ 			- int(c.download_queue().size())
