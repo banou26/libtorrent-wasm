@@ -272,9 +272,9 @@ const trim = (kept: Map<string, unknown> | Set<string>, max: number) => {
  * data channel to libtorrent as a peer.
  *
  * It contacts the trackers it is given and the ones a torrent names, and nothing else. It makes no connection
- * for a swarm the tracker reports empty, none from a seeding torrent, and none for a torrent that is not
- * running. It keeps announcing at the tracker's interval for as long as a torrent runs, so `snapshot()` can
- * say that nobody was found yet without that being final.
+ * for a swarm the tracker reports empty, none from a seeding torrent but as it joins, and none for a torrent
+ * that is not running. It keeps announcing at the tracker's interval for as long as a torrent runs, so
+ * `snapshot()` can say that nobody was found yet without that being final.
  */
 export const webtorrentPeers = (session: SwarmSession, options: WebtorrentPeersOptions): WebtorrentPeers => {
   const { links, WebSocket, relay = false } = options
@@ -452,12 +452,12 @@ export const webtorrentPeers = (session: SwarmSession, options: WebtorrentPeersO
   }
 
   /**
-   * As many offers as the tracker's count leaves somebody to answer, none from a seeding torrent. A count that
-   * leaves nobody keeps the round due: after a pause and a resume inside the tracker's round trip the first
-   * reply is the one to `stopped`, which counts the swarm without us.
+   * As many offers as the tracker's count leaves somebody to answer, none from a seeding torrent where nobody
+   * downloads. A count that leaves nobody keeps the round due: after a pause and a resume inside the tracker's
+   * round trip the first reply is the one to `stopped`, which counts the swarm without us.
    */
   const offerRound = async (t: Torrent, announcing: Announcing, uncounted = 0) => {
-    if (seeding(t.view) || !announcing.tracker.connected) return
+    if ((seeding(t.view) && !announcing.leechers) || !announcing.tracker.connected) return
     const others = (announcing.seeders ?? 0) + (announcing.leechers ?? 0) - 1
     const count = Math.min(OFFERS_PER_ANNOUNCE, room(t), others - t.conns.size + uncounted)
     if (count < 1) return
@@ -575,8 +575,10 @@ export const webtorrentPeers = (session: SwarmSession, options: WebtorrentPeersO
         if (now < announcing.nextAt || !announcing.tracker.connected) continue
         announcing.tracker.announce({ ...identity(t), event: announcing.started ? undefined : 'started', offers: [] })
         full = false
+        // A seed asks once, as it joins. A download that came before it was told that nobody is there, and asks
+        // again only at the tracker's interval, a minute or two later.
+        announcing.offersDue = !announcing.started || !seeding(t.view)
         announcing.started = true
-        announcing.offersDue = true
         announcing.sentAt = now
         announcing.nextAt = now + announcing.intervalMs
       }
@@ -711,7 +713,7 @@ export const webtorrentPeers = (session: SwarmSession, options: WebtorrentPeersO
         // against the round. It waits out its 50 s all the same: an answer to it may be on its way.
         let offered = 0
         for (const conn of t.conns) if (conn.state === 'offered') offered++
-        for (const announcing of t.announcing.values()) void offerRound(t, announcing, offered)
+        if (!seeding(t.view)) for (const announcing of t.announcing.values()) void offerRound(t, announcing, offered)
       }
       if (relay && now >= t.lookAt) void look(t)
     }

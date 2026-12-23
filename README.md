@@ -582,8 +582,7 @@ once more, and each remote keeps its end of the old connection until its own sta
   arrives, with its peers kept, and closes them itself for a recheck.
 - **A download that runs again has its peers back at once.** It runs under a new tracker id, since each remote
   leaves the id whose channel closed alone for 60 s, and leaves alone only the remotes that stayed silent, so a
-  pause and a resume cost no wait for the tracker's next interval. A seed makes no offers, so one that runs
-  again is found by its downloads at their next announce. A download that leaves upload mode with its
+  pause and a resume cost no wait for the tracker's next interval. A download that leaves upload mode with its
   metadata in starts again the same way: libtorrent drops every seed of a torrent in upload mode once the
   metadata is in, and dials its own peers again when the mode ends.
 - **A download that loses a channel asks again once its remote will answer.** Each end leaves the other's id
@@ -595,7 +594,10 @@ once more, and each remote keeps its end of the old connection until its own sta
   7, fakeRtc and libdatachannel), where it took 116.5 to 118.7 s when the close followed an announce (5 of 5) and
   87.0 to 87.5 s when it came 30 s later (2 of 2).
 - **An empty swarm costs no connection.** The first announce carries no offer; offers follow the count in the
-  tracker's reply, and a seeding torrent makes none and only answers.
+  tracker's reply.
+- **A seed offers once, as it joins, and only where the tracker counts a download.** After that it answers. A
+  download that came first was told that nobody is there, and asks again only at the tracker's interval: somebody
+  who opened a share link before its sharer was back waited out that minute or two.
 - **The first seconds wait for nothing.** The offers go out as soon as the first reply names somebody and their
   descriptions are read, and an offer that arrives while there is room is answered as soon as ours is read: no
   interval and no timer of the swarm's sits in between. In a swarm of libtorrent 2.1 peers (qBittorrent) the

@@ -227,9 +227,21 @@ test('offers already waiting count against the tracker’s number', async t => {
   assert.equal(offers[0] + offers[1], 6, `the same six peers are not offered to twice: ${offers}`)
 })
 
-test('a seeding torrent makes no offers, and answers the ones it is sent', async t => {
+test('a seed offers once, as it joins, and only where somebody downloads: they heard before that nobody was there', async t => {
   const r = rig(t)
-  r.tracker.phantoms = { complete: 3, incomplete: 5 }
+  r.tracker.phantoms = { complete: 1, incomplete: 2 }
+  await r.start(1, { left: 0 })
+  assert.deepEqual(r.offered(1).map(message => message.offers.length), [3])
+  // two more announces at the tracker's interval of 120 s, and in between a download that came and went
+  await lose(r)
+  await advance(t, 250 * SECOND)
+  assert.equal(r.plain(1).length, 3)
+  assert.equal(r.offered(1).length, 1)
+})
+
+test('a seed makes no offers where nobody downloads, and answers the ones it is sent', async t => {
+  const r = rig(t)
+  r.tracker.phantoms = { complete: 3, incomplete: 0 }
   await r.start(1, { left: 0 })
   assert.equal(r.tracker.announces()[0].left, 0)
   assert.equal(r.offered(1).length, 0)
