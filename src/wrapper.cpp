@@ -691,8 +691,7 @@ LT_API int lt_session_create() {
   // 5000: at 80 MiB/s, one second (request_queue_time) of 16 KiB blocks. An earlier 1500 was reached, which got peers snubbed because we could not keep them fed
   // the receive bound of a peer stream is sized from this number (STREAM_MAX_RECV_QUEUE, src/index.ts)
   sp.set_int(lt::settings_pack::max_out_request_queue, 5000);
-  // One second of blocks asked ahead of each peer, not libtorrent's three: a piece somebody waits for stands behind them,
-  // and request_time_critical_pieces, which asks a second peer for a late one, gives up while the shortest queue is over two.
+  // One second of blocks asked ahead of each peer, not libtorrent's three: a piece somebody waits for stands behind them.
   sp.set_int(lt::settings_pack::request_queue_time, 1);
   sp.set_int(lt::settings_pack::connections_limit, 500);
   sp.set_int(lt::settings_pack::peer_timeout, 240);
@@ -1387,13 +1386,9 @@ LT_API int lt_torrent_prioritize_files(std::uint32_t id,
 // Take a piece back from whatever peers are sitting on it, by cancelling every outstanding request
 // for its blocks so any peer may pick them again.
 //
-// This exists because nothing else can do it. cancel_non_critical() cancels stale requests but
-// deliberately SKIPS pieces in m_time_critical_pieces, so a piece that has been deadlined (which is
-// how a streaming client says "I need this now") is precisely the piece it will not reclaim. The
-// duplicate-request path that would otherwise rescue it is gated behind m_average_piece_time > 0,
-// which stays 0 until a deadlined piece has already completed, so it is inert during startup. That
-// leaves only the snub and request timeouts, i.e. tens of seconds, for a piece playback is blocked
-// on. Callers should reach for this only for a read that has already waited.
+// Nothing else does that. cancel_non_critical() skips the pieces that have a deadline, which are the
+// ones a player waits for, and patch 0028 asks a second peer for a late block only where one would send
+// it sooner. Callers should reach for this only for a read that has already waited.
 //
 // Deferred onto the io_context rather than run inline: every other entry point here goes through
 // torrent_handle's async_call, and native_handle() would bypass that. This keeps the same

@@ -3,12 +3,10 @@
 // A fleet of healthy transmission seeders gives a clean baseline but CANNOT
 // reproduce the bug this rig exists to catch. The production symptom was "168 MB
 // downloaded, still 0:00": the head of the file stranded while the rest of the
-// torrent ran at full speed, because once every block of a piece is outstanding
-// to some peer, libtorrent's rescue for a late time-critical piece is gated
-// behind `m_average_piece_time > 0`, which stays 0 until a deadlined piece has
-// completed ONCE. So it is inert for exactly the first pieces of a file. That is
-// what libtorrent-wasm 0.3.8's cancel_request fix addressed, and this is the peer
-// that puts it under test.
+// torrent ran at full speed, because every block of a piece was outstanding to
+// some peer and libtorrent asked no other one before a first urgent piece had
+// completed. libtorrent-wasm 0.3.8's cancel_request fix addressed that, and
+// patch 0028 does now.
 //
 // The wire protocol is written out here rather than pulled from a package: the
 // whole point is to violate it in one specific way, and a library's job is to

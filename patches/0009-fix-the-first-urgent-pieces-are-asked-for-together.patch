@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Banou <me@banou.dev>
+Date: Tue, 11 Aug 2026 06:00:00 +0900
+Subject: [PATCH] fix: the first urgent pieces are asked for together
+
+---
+diff --git a/src/torrent.cpp b/src/torrent.cpp
+index 4be7ef8..fecade1 100644
+--- a/src/torrent.cpp
++++ b/src/torrent.cpp
+@@ -11388,6 +11388,11 @@ namespace {
+ 
+ 		time_point const now = clock_type::now();
+ 
++		// m_average_piece_time is 0 until a first time critical piece is here, and
++		// the deadline horizon below would then be a second away: at the start of a
++		// film only its first piece or two would be asked for
++		int const avg_piece_time = m_average_piece_time > 0 ? m_average_piece_time : 2000;
++
+ 		// now, iterate over all time critical pieces, in order of importance, and
+ 		// request them from the peers, in order of responsiveness. i.e. request
+ 		// the most time critical pieces from the fastest peers.
+@@ -11410,7 +11415,7 @@ namespace {
+ 			// function once per second, so if we need to request it 500 ms from
+ 			// now, we should request it right away
+ 			if (!first_piece && i.deadline > now
+-				+ milliseconds(m_average_piece_time + m_piece_time_deviation * 4 + 1000))
++				+ milliseconds(avg_piece_time + m_piece_time_deviation * 4 + 1000))
+ 			{
+ 				// don't request pieces whose deadline is too far in the future
+ 				// this is one of the termination conditions. We don't want to

@@ -518,8 +518,8 @@ export interface StreamWindowOptions {
    * TRANSFER must not have.
    *
    * A deadline opts the piece into libtorrent's time-critical machinery, whose whole job is to beat
-   * the clock by asking several peers for the same block and taking whichever answers first
-   * (`request_time_critical_pieces`). Every copy that loses that race is counted redundant and
+   * the clock by asking a second peer for a block that would come too late
+   * (`request_time_critical_pieces`). The copy that loses that race is counted redundant and
    * thrown away. For a player that is a good trade: a duplicated block costs bandwidth and buys a
    * frame that arrives on time. For a save to disk there is no frame and no clock, so it is pure
    * waste, and on a metered relay the user pays for it twice.
@@ -1224,10 +1224,8 @@ export class Session {
   /**
    * Cancel every outstanding request for a piece's blocks, so any peer may pick them up again.
    *
-   * For the case where one peer has claimed all of a piece's blocks and then stopped delivering
-   * them. Nothing else recovers that: the request-cancel sweep skips pieces that have a deadline,
-   * which is exactly the pieces a player is blocked on, and libtorrent's duplicate-request rescue
-   * does not engage until a deadlined piece has already completed once. Without this the only exit
+   * For a piece whose peers have stopped delivering it. The engine asks a second peer for a late
+   * block by itself, but only one that would send it sooner. Where there is none, the only other exit
    * is a peer timeout, which is tens of seconds.
    *
    * Use it on a read that has ALREADY been waiting. Called early it throws away partial blocks from

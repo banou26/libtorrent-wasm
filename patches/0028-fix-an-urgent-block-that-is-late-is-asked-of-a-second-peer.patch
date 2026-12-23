@@ -1,0 +1,240 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Banou <me@banou.dev>
+Date: Thu, 24 Dec 2026 00:00:00 +0900
+Subject: [PATCH] fix: an urgent block that is late is asked of a second peer
+
+---
+diff --git a/include/libtorrent/peer_connection.hpp b/include/libtorrent/peer_connection.hpp
+index 31f977638..5959444aa 100644
+--- a/include/libtorrent/peer_connection.hpp
++++ b/include/libtorrent/peer_connection.hpp
+@@ -162,6 +162,10 @@ namespace aux {
+ 		// WASM patch: when the cancel for this block was sent, see second_tick()
+ 		time_point32 cancelled = (time_point32::max)();
+ 
++		// WASM patch: when this block should be here, as its peer looked when it was
++		// asked for it
++		time_point due = (time_point::max)();
++
+ 		bool operator==(pending_block const& b) const
+ 		{
+ 			return b.block == block
+@@ -454,6 +458,9 @@ namespace aux {
+ 		// bytes as if they've been requested
+ 		time_duration download_queue_time(int extra_bytes = 0) const;
+ 
++		// how long this peer will take to send the next ``bytes`` of what is on order
++		time_duration time_to_send(std::int64_t bytes) const;
++
+ 		bool is_interesting() const { return m_interesting; }
+ 		bool is_choked() const override { return m_choked; }
+ 
+diff --git a/src/peer_connection.cpp b/src/peer_connection.cpp
+index cf40296fd..5398481b0 100644
+--- a/src/peer_connection.cpp
++++ b/src/peer_connection.cpp
+@@ -1081,6 +1081,18 @@ namespace libtorrent {
+ 	}
+ 
+ 	time_duration peer_connection::download_queue_time(int const extra_bytes) const
++	{
++		std::shared_ptr<torrent> t = m_torrent.lock();
++		TORRENT_ASSERT(t);
++
++		// what is on order counts like what is queued. It used to count for a
++		// thousandth of it, so a peer with seconds of blocks on order looked idle
++		// and a slow peer looked as good as a fast one.
++		return time_to_send(std::int64_t(m_outstanding_bytes) + extra_bytes
++			+ std::int64_t(m_queued_time_critical) * t->block_size());
++	}
++
++	time_duration peer_connection::time_to_send(std::int64_t const bytes) const
+ 	{
+ 		TORRENT_ASSERT(is_single_thread());
+ 		std::shared_ptr<torrent> t = m_torrent.lock();
+@@ -1134,12 +1146,7 @@ namespace libtorrent {
+ 		// average of current rate and peak
+ //		rate = (rate + m_download_rate_peak) / 2;
+ 
+-		// what is on order counts like what is queued. It used to count for a
+-		// thousandth of it, so a peer with seconds of blocks on order looked idle
+-		// and a slow peer looked as good as a fast one.
+-		std::int64_t const ahead = std::int64_t(m_outstanding_bytes) + extra_bytes
+-			+ std::int64_t(m_queued_time_critical) * t->block_size();
+-		return milliseconds(ahead * 1000 / rate);
++		return milliseconds(bytes * 1000 / rate);
+ 	}
+ 
+ 	void peer_connection::add_stat(std::int64_t const downloaded, std::int64_t const uploaded)
+@@ -4093,6 +4100,7 @@ namespace libtorrent {
+ 
+ 			TORRENT_ASSERT(validate_piece_request(t->to_req(block.block)));
+ 			block.send_buffer_offset = aux::numeric_cast<std::uint32_t>(m_send_buffer.size());
++			block.due = aux::time_now() + time_to_send(std::int64_t(m_outstanding_bytes) + r.length);
+ 			m_download_queue.push_back(block);
+ 			m_outstanding_bytes += r.length;
+ #if TORRENT_USE_INVARIANT_CHECKS
+diff --git a/src/torrent.cpp b/src/torrent.cpp
+index 65d35d882..84616bc23 100644
+--- a/src/torrent.cpp
++++ b/src/torrent.cpp
+@@ -11351,6 +11351,48 @@ namespace {
+ 		} while (!interesting_blocks.empty());
+ 	}
+ 
++	// asks a second peer for each block of a piece that is on order but would come
++	// after its deadline, where that peer would send it in half the time and at
++	// least a second sooner. ``due`` is when each block on order would come, in
++	// milliseconds from now, and ``peers`` is sorted by download_queue_time().
++	void request_late_blocks(std::vector<peer_connection*>& peers
++		, std::set<peer_connection*>& peers_with_requests
++		, std::map<piece_block, std::int64_t> const& due
++		, time_critical_piece const& i)
++	{
++		std::int64_t const in_time = total_milliseconds(i.deadline - aux::time_now());
++		std::vector<std::pair<std::int64_t, piece_block>> late;
++		for (auto b = due.lower_bound(piece_block(i.piece, 0))
++			; b != due.end() && b->first.piece_index == i.piece; ++b)
++		{
++			if (b->second > in_time) late.emplace_back(b->second, b->first);
++		}
++		// the one that would come last is the first to be asked for
++		std::sort(late.rbegin(), late.rend());
++
++		for (auto const& l : late)
++		{
++			piece_block const b = l.second;
++			auto p = std::find_if(peers.begin(), peers.end(), [&](peer_connection const* c)
++			{
++				auto const asked = [&](std::vector<pending_block> const& q)
++				{ return std::find_if(q.begin(), q.end(), aux::has_block(b)) != q.end(); };
++				return c->has_piece(i.piece) && !asked(c->download_queue()) && !asked(c->request_queue());
++			});
++			if (p == peers.end()) continue;
++
++			std::int64_t const again = total_milliseconds((*p)->download_queue_time(16 * 1024));
++			if (again > l.first / 2 || again > l.first - 1000) continue;
++			if (!(*p)->add_request(b, peer_connection::time_critical | peer_connection::busy)) continue;
++			peers_with_requests.insert(*p);
++
++			// its queue is longer now
++			for (; p != peers.end() - 1
++				&& (*p)->download_queue_time() > (*(p + 1))->download_queue_time(); ++p)
++				std::iter_swap(p, p + 1);
++		}
++	}
++
+ 	} // anonymous namespace
+ 
+ 	void torrent::request_time_critical_pieces()
+@@ -11406,6 +11448,26 @@ namespace {
+ 		// film only its first piece or two would be asked for
+ 		int const avg_piece_time = m_average_piece_time > 0 ? m_average_piece_time : 2000;
+ 
++		// when each urgent block on order would come, from whoever sends it first. One
++		// that is late will hardly be here sooner than in as long again: its peer may
++		// send others and never this one, or have gone without a word
++		std::map<piece_block, std::int64_t> due;
++		for (auto const* p : m_connections)
++		{
++			std::int64_t bytes = 0;
++			for (auto const* queue : {&p->download_queue(), &p->request_queue()})
++			for (pending_block const& b : *queue)
++			{
++				bytes += block_size();
++				if (b.not_wanted || b.timed_out
++					|| m_picker->piece_priority(b.block.piece_index) != top_priority) continue;
++				std::int64_t const ms = total_milliseconds(p->time_to_send(bytes)
++					+ std::max(time_duration(0), now - b.due));
++				auto const known = due.emplace(b.block, ms).first;
++				known->second = std::min(known->second, ms);
++			}
++		}
++
+ 		// now, iterate over all time critical pieces, in order of importance, and
+ 		// request them from the peers, in order of responsiveness. i.e. request
+ 		// the most time critical pieces from the fastest peers.
+@@ -11445,57 +11507,13 @@ namespace {
+ 			piece_picker::downloading_piece pi;
+ 			m_picker->piece_info(i.piece, pi);
+ 
+-			// the number of "times" this piece has timed out.
+-			int timed_out = 0;
+-
+ 			int const blocks_in_piece = m_picker->blocks_in_piece(i.piece);
+ 
+-#if TORRENT_DEBUG_STREAMING > 0
+-			i.timed_out = timed_out;
+-#endif
+-			int const free_to_request = blocks_in_piece
+-				- pi.finished - pi.writing - pi.requested;
+-
+-			if (free_to_request == 0)
++			// every block of it is here or on order
++			if (pi.finished + pi.writing + pi.requested == blocks_in_piece)
+ 			{
+-				if (i.last_requested == min_time())
+-					i.last_requested = now;
+-
+-				// if it's been more than half of the typical download time
+-				// of a piece since we requested the last block, allow
+-				// one more request per block
+-				if (m_average_piece_time > 0)
+-					timed_out = int(total_milliseconds(now - i.last_requested)
+-						/ std::max(int(m_average_piece_time + m_piece_time_deviation / 2), 1));
+-
+-#if TORRENT_DEBUG_STREAMING > 0
+-				i.timed_out = timed_out;
+-#endif
+-				// every block in this piece is already requested
+-				// there's no need to consider this piece, unless it
+-				// appears to be stalled.
+-				if (pi.requested == 0 || timed_out == 0)
+-				{
+-#if TORRENT_DEBUG_STREAMING > 1
+-					std::printf("skipping %d (full) [req: %d timed_out: %d ]\n"
+-						, i.piece, pi.requested
+-						, timed_out);
+-#endif
+-
+-					// if requested is 0, it means all blocks have been received, and
+-					// we're just waiting for it to flush them to disk.
+-					// if last_requested is recent enough, we should give it some
+-					// more time
+-					// skip to the next piece
+-					continue;
+-				}
+-
+-				// it's been too long since we requested the last block from
+-				// this piece. Allow re-requesting blocks from this piece
+-#if TORRENT_DEBUG_STREAMING > 1
+-				std::printf("timed out [average-piece-time: %d ms ]\n"
+-					, m_average_piece_time);
+-#endif
++				request_late_blocks(peers, peers_with_requests, due, i);
++				continue;
+ 			}
+ 
+ 			// pick all blocks for this piece. the peers list is kept up to date
+@@ -11505,7 +11523,8 @@ namespace {
+ 			pick_time_critical_block(peers, ignore_peers
+ 				, peers_with_requests
+ 				, pi, &i, m_picker.get()
+-				, blocks_in_piece, timed_out);
++				// no block that is on order: those are looked at below
++				, blocks_in_piece, 0);
+ 
+ 			// put back the peers we ignored into the peer list for the next piece
+ 			if (!ignore_peers.empty())
+@@ -11520,10 +11539,7 @@ namespace {
+ 					{ return lhs->download_queue_time(16*1024) < rhs->download_queue_time(16*1024); });
+ 			}
+ 
+-			// if this peer's download time exceeds 2 seconds, we're done.
+-			// We don't want to build unreasonably long request queues
+-			if (!peers.empty() && peers[0]->download_queue_time() > milliseconds(2000))
+-				break;
++			request_late_blocks(peers, peers_with_requests, due, i);
+ 		}
+ 
+ 		// commit all the time critical requests

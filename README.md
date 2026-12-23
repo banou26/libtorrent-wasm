@@ -93,8 +93,10 @@ primitives directly:
 
 ### When a read waits on a piece nobody will deliver
 
-One peer can claim every block of a piece and then stop sending them. Nothing in
-libtorrent recovers that on its own:
+One peer can claim every block of a piece and then stop sending them. Where the
+piece has a deadline, the engine looks once a second and asks a second peer for
+each block that is late, if that one would be sooner. Without a deadline, only a
+timeout of tens of seconds recovers it:
 
 - The picker walks straight past it. Its "is this piece available" test checks
   only have/filtered, with no "already being downloaded" case, so the in-order
@@ -102,10 +104,6 @@ libtorrent recovers that on its own:
   keep climbing and playback does not start.
 - No other peer may duplicate the blocks while its own request queue is
   non-empty, which in a live swarm is always.
-- The sweep that cancels stale requests deliberately skips pieces that have a
-  deadline, so marking a piece urgent is what protects the stall.
-- The duplicate-request rescue only engages once a deadlined piece has already
-  completed, so it is inert exactly when it is needed, at startup.
 
 `cancelPieceRequests(handle, piece)` is the way out: it drops every outstanding
 request for that piece so any peer can pick it up again. Call it for a read that
@@ -1228,7 +1226,7 @@ rerun `make apply-patches`; rejected hunks must be reconciled manually.
 | 0006 | The echoed uTP `timestamp_difference` is clamped to 1 us, which bypasses the peer's LEDBAT. |
 | 0007 | The UDP drain takes WASI's `EAGAIN` for "queue empty" too, so the read is armed again. |
 | 0008 | The uTP receive buffer capacity is a session-wide runtime setting. The list of packets that came after a missing one is kept to the 255 bytes its length byte can say, which a window over about 2.7 MiB outgrows: the remote took the rest of a longer list for the peer's own bytes and closed the connection. |
-| 0009 | A late time-critical piece is rescued before the first one completes. |
+| 0009 | The urgent pieces of the next 3 s are asked for together from the start. Upstream goes by the time the urgent pieces before took, which is 0 until a first one is here, so at the start of a film it asked for the first piece or two only. |
 | 0010 | `forget_pieces`, for a streaming storage that dropped a piece's bytes. It lets go of the piece's block hashes as well where nothing has proven them. Kept, they passed once a peer gave the hash of their piece, and a hybrid torrent from a magnet took that for v1 and v2 hashes that disagree, stopped with an error and let go of every piece. |
 | 0011 | Peer exchange neither sends local addresses, which mean nothing to a peer outside that network, nor takes them from a peer. That covers the addresses `addPeerStream` makes up, and the local addresses a stream peer could otherwise name for the engine to dial. |
 | 0013 | A peer the engine dialled on an `addPeerStream` address is read as having no `ut_holepunch`, so no holepunch message goes to it and none from it is acted on. Asked for a rendezvous, a libtorrent 2.1 remote tells the peer we could not reach our address, and that peer then leaves our stream to it silent. Asked by one, the engine would tell an ordinary peer to connect to the made-up address. A peer that dialled in from `100.64.0.0/10` is an ordinary one and keeps its holepunch. |
@@ -1245,4 +1243,5 @@ rerun `make apply-patches`; rejected hunks must be reconciled manually.
 | 0024 | An urgent block is asked of the peer that can send it soonest. Upstream counts what is on order at a peer for a thousandth of it, so one with seconds of blocks on order looked idle, and one at 16 KB/s as good as one at 1 MB/s. A peer that unchoked us less than 5 s ago is judged by what it has sent since, as the average rate takes seconds to warm up. And an urgent block goes out past a full queue, where upstream puts it in the queue and does not send it. |
 | 0025 | `torrent_flags::stay_connected`, here `TORRENT_FLAG.stayConnected`: the torrent keeps its peers when every piece it wants is here. Upstream closes its seeds in that moment, and tells the others that it only uploads, at which a seed hangs up by itself. A film watched through a window wants more a second later, and a remote over WebRTC then stays away for a minute. Taken from a finished torrent, the flag lets those peers go at once. |
 | 0026 | `torrent_handle::keep_requests`: a deadline leaves the requests that are out alone. Upstream cancels every request for a piece without a deadline when a torrent gets its first one, which is at each move of a stream window. Those blocks were the next ones needed, and no peer was asked for anything before it had answered the cancels. One that drops them unanswered, as WebTorrent does, was not asked again at all, so with no other peer the film stood still for good. |
-| 0027 | `piece_picker::set_sequential_start`: the walk in file order begins at a given piece, and comes back last to what is missing before it. Upstream begins at the file's first missing piece, so after a jump the gap behind the reader was filled first and nothing but the window ahead: 8 s after one, in a swarm of 60 peers and 10 MB/s, 38 pieces were here in a row, and now 269 (medians of 6, the four patches together). |
+| 0027 | `piece_picker::set_sequential_start`: the walk in file order begins at a given piece, and comes back last to what is missing before it. Upstream begins at the file's first missing piece, so after a jump the gap behind the reader was filled first and nothing but the window ahead: 8 s after one, in a swarm of 60 peers and 10 MB/s, 33 pieces were here in a row, and now 110. |
+| 0028 | An urgent block that would come after its deadline is asked of a second peer, if that one would send it in half the time and at least a second sooner. When a block would come is worked out from what its peer sends and has on order before it, and what the block is late by counts on top: a peer may send others and never this one, or have gone without a word. Upstream asks for a piece again only after as long as the urgent pieces before took, and asks no peer that is behind by 2 s: with 26 peers and 1 MB/s a film's picture then came after 14 s, and with this after 9. |
