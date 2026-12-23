@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Banou <me@banou.dev>
+Date: Wed, 23 Dec 2026 18:30:00 +0900
+Subject: [PATCH] fix: the packet that fills a gap is taken with a full buffer
+
+---
+diff --git a/src/utp_stream.cpp b/src/utp_stream.cpp
+index 2ff5a1798..4f1f3d789 100644
+--- a/src/utp_stream.cpp
++++ b/src/utp_stream.cpp
+@@ -2062,6 +2062,10 @@ bool utp_socket_impl::resend_packet(packet* p, bool fast_resend)
+ 	}
+ 
+ 	h->ack_nr = m_ack_nr;
++	// WASM patch: and the window there is now, not the one from when the packet first went out
++	h->wnd_size = static_cast<std::uint32_t>(std::max(
++		m_receive_buffer_capacity - m_buffered_incoming_bytes
++		- m_receive_buffer_size, 0));
+ 
+ 	error_code ec;
+ 	m_sm.send_packet(m_sock, udp::endpoint(m_remote_address, m_port)
+@@ -2386,8 +2390,14 @@ bool utp_socket_impl::consume_incoming_data(
+ 		return true;
+ 	}
+ 
++	// WASM patch: what waits behind a missing packet takes no room from that packet. A remote that
++	// goes by a window larger than ours is now (it was stated in a packet that others overtook) fills
++	// the buffer behind the missing one. Refused for want of room, that one came again and again
++	// until the remote gave up on the connection.
++	int const waiting = ph->seq_nr == ((m_ack_nr + 1) & ACK_MASK) ? 0 : m_buffered_incoming_bytes;
++
+ 	if (m_read_buffer_size == 0
+-		&& m_receive_buffer_size >= m_receive_buffer_capacity - m_buffered_incoming_bytes)
++		&& m_receive_buffer_size >= m_receive_buffer_capacity - waiting)
+ 	{
+ 		// if we don't have a buffer from the upper layer, and the
+ 		// number of queued up bytes, waiting for the upper layer,
+@@ -2403,7 +2413,7 @@ bool utp_socket_impl::consume_incoming_data(
+ 	{
+ 		TORRENT_ASSERT(m_inbuf.at(m_ack_nr) == nullptr);
+ 
+-		if (m_buffered_incoming_bytes + m_receive_buffer_size + payload_size > m_receive_buffer_capacity)
++		if (waiting + m_receive_buffer_size + payload_size > m_receive_buffer_capacity)
+ 		{
+ 			UTP_LOGV("%8p: other end is not honoring our advertised window, dropping packet\n"
+ 				, static_cast<void*>(this));

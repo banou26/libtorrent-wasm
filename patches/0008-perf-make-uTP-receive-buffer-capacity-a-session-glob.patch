@@ -42,7 +42,7 @@ index 8cb07df46..1ab962167 100644
  		sack = (m_inbuf.span() + 7) / 8;
  		if (sack > max_sack_size) sack = max_sack_size;
 +		// WASM patch: the header says the length of this list in one byte. With a receive window over
-+		// 2 MiB more than 255 * 8 packets can wait behind a missing one, and the remote read what lay
++		// 2.7 MiB more than 255 * 8 packets can wait behind a missing one, and the remote read what lay
 +		// past the stated length as payload, and closed the connection.
 +		if (sack > 255) sack = 255;
  	}
