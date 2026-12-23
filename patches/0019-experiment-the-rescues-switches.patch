@@ -1,16 +1,11 @@
-From 319ea85ca0ba5a93f551ed08a5d390f6fec645fe Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Banou <me@banou.dev>
-Date: Wed, 23 Dec 2026 17:14:07 +0900
-Subject: [PATCH] experiment: the rescue's switches
+Date: Wed, 23 Dec 2026 17:45:00 +0900
+Subject: [PATCH] experiment: the switches of the rescue
 
 ---
- include/libtorrent/torrent.hpp |  4 ++++
- src/session_impl.cpp           |  2 ++
- src/torrent.cpp                | 14 +++++++++++---
- 3 files changed, 17 insertions(+), 3 deletions(-)
-
 diff --git a/include/libtorrent/torrent.hpp b/include/libtorrent/torrent.hpp
-index 2d689b5a8..97dcfeb63 100644
+index 2d689b5a8..263f8d5b3 100644
 --- a/include/libtorrent/torrent.hpp
 +++ b/include/libtorrent/torrent.hpp
 @@ -261,6 +261,9 @@ namespace libtorrent {
@@ -23,14 +18,55 @@ index 2d689b5a8..97dcfeb63 100644
  	struct TORRENT_EXTRA_EXPORT torrent_hot_members
  	{
  		torrent_hot_members(aux::session_interface& ses
-@@ -526,6 +529,7 @@ namespace libtorrent {
+@@ -526,6 +529,8 @@ namespace libtorrent {
  			state_updated();
  		}
  
 +		void urgent_tick();
++		bool urgent_due() const;
  		void second_tick(int tick_interval_ms);
  
  		// see if we need to connect to web seeds, and if so,
+diff --git a/src/peer_connection.cpp b/src/peer_connection.cpp
+index 248f7d476..1517b3a23 100644
+--- a/src/peer_connection.cpp
++++ b/src/peer_connection.cpp
+@@ -1107,6 +1107,13 @@ namespace libtorrent {
+ 
+ 			// at the start of a torrent nothing is known of any peer yet
+ 			if (rate == 0) rate = 50'000;
++			if (lt_tune(7) > 0 && m_statistics.total_payload_download() >= t->block_size())
++			{
++				std::int64_t const ms = std::max(std::int64_t(1)
++					, std::int64_t(total_milliseconds(aux::time_now() - m_last_unchoked.get(m_connect))));
++				rate = int(std::min(std::int64_t(1'000'000'000)
++					, std::int64_t(m_statistics.total_payload_download()) * 1000 / ms));
++			}
+ 		}
+ 		else
+ 		{
+@@ -1785,6 +1792,7 @@ namespace libtorrent {
+ 
+ 		if (is_interesting())
+ 		{
++			if (lt_tune(5) > 0) t->urgent_tick();
+ 			if (request_a_block(*t, *this))
+ 				m_counters.inc_stats_counter(counters::unchoke_piece_picks);
+ 			send_block_requests();
+diff --git a/src/request_blocks.cpp b/src/request_blocks.cpp
+index 4aa78cf1b..5e00ec581 100644
+--- a/src/request_blocks.cpp
++++ b/src/request_blocks.cpp
+@@ -85,7 +85,8 @@ namespace libtorrent {
+ 
+ 		// in time critical mode, only have 1 outstanding request at a time
+ 		// via normal requests
+-		int const desired_queue_size = c.desired_queue_size();
++		int const desired_queue_size = lt_tune(4) > 0 && t.urgent_due()
++			? std::min(lt_tune(4), int(c.desired_queue_size())) : int(c.desired_queue_size());
+ 
+ 		int num_requests = desired_queue_size
+ 			- int(c.download_queue().size())
 diff --git a/src/session_impl.cpp b/src/session_impl.cpp
 index 89b6cb781..06ef699bb 100644
 --- a/src/session_impl.cpp
@@ -45,10 +81,39 @@ index 89b6cb781..06ef699bb 100644
  		if (now - m_last_second_tick < seconds(1)) return;
  
 diff --git a/src/torrent.cpp b/src/torrent.cpp
-index d6c5072ae..a38397c3d 100644
+index d6c5072ae..024003d67 100644
 --- a/src/torrent.cpp
 +++ b/src/torrent.cpp
-@@ -11154,6 +11154,11 @@ namespace {
+@@ -5347,6 +5347,9 @@ namespace {
+ 
+ 		time_point const deadline = aux::time_now() + milliseconds(t);
+ 
++		if (lt_tune(6) > 0)
++			post(m_ses.get_context(), [self = shared_from_this()] { self->wrap(&torrent::urgent_tick); });
++
+ 		// if we already have the piece, no need to set the deadline.
+ 		// however, if the user asked to get the piece data back, we still
+ 		// need to read it and post it back to the user
+@@ -10967,7 +10970,8 @@ namespace {
+ 		, time_critical_piece* i
+ 		, piece_picker const* picker
+ 		, int const blocks_in_piece
+-		, int const timed_out)
++		, int const timed_out
++		, int const longest)
+ 	{
+ 		std::vector<piece_block> interesting_blocks;
+ 		std::vector<piece_block> backup1;
+@@ -10981,7 +10985,7 @@ namespace {
+ 		{
+ 			// if this peer's download time exceeds 2 seconds, we're done.
+ 			// We don't want to build unreasonably long request queues
+-			if (!peers.empty() && peers[0]->download_queue_time() > milliseconds(2000))
++			if (!peers.empty() && peers[0]->download_queue_time() > milliseconds(longest))
+ 			{
+ #if TORRENT_DEBUG_STREAMING > 1
+ 				std::printf("queue time: %d ms, done\n"
+@@ -11154,6 +11158,16 @@ namespace {
  
  	} // anonymous namespace
  
@@ -57,10 +122,15 @@ index d6c5072ae..a38397c3d 100644
 +		if (!m_time_critical_pieces.empty() && !upload_mode() && !is_paused()) request_time_critical_pieces();
 +	}
 +
++	bool torrent::urgent_due() const
++	{
++		return !m_time_critical_pieces.empty() && m_time_critical_pieces.front().deadline <= aux::time_now();
++	}
++
  	void torrent::request_time_critical_pieces()
  	{
  		TORRENT_ASSERT(is_single_thread());
-@@ -11270,7 +11275,9 @@ namespace {
+@@ -11270,7 +11284,10 @@ namespace {
  			m_picker->piece_info(i.piece, pi);
  
  			// the number of "times" this piece has timed out.
@@ -68,10 +138,11 @@ index d6c5072ae..a38397c3d 100644
 +			bool const due = !lt_tune(1) || i.deadline <= now;
 +			int const at_least = due && lt_tune(2) > 1 ? lt_tune(2) - 1 : 0;
 +			int timed_out = at_least;
++			int const longest = i.deadline <= now && lt_tune(8) > 0 ? lt_tune(8) : 2000;
  
  			int const blocks_in_piece = m_picker->blocks_in_piece(i.piece);
  
-@@ -11288,8 +11295,9 @@ namespace {
+@@ -11288,8 +11305,9 @@ namespace {
  				// if it's been more than half of the typical download time
  				// of a piece since we requested the last block, allow
  				// one more request per block
@@ -83,6 +154,24 @@ index d6c5072ae..a38397c3d 100644
  
  #if TORRENT_DEBUG_STREAMING > 0
  				i.timed_out = timed_out;
+@@ -11328,7 +11346,7 @@ namespace {
+ 			pick_time_critical_block(peers, ignore_peers
+ 				, peers_with_requests
+ 				, pi, &i, m_picker.get()
+-				, blocks_in_piece, timed_out);
++				, blocks_in_piece, timed_out, longest);
+ 
+ 			// put back the peers we ignored into the peer list for the next piece
+ 			if (!ignore_peers.empty())
+@@ -11345,7 +11363,7 @@ namespace {
+ 
+ 			// if this peer's download time exceeds 2 seconds, we're done.
+ 			// We don't want to build unreasonably long request queues
+-			if (!peers.empty() && peers[0]->download_queue_time() > milliseconds(2000))
++			if (!peers.empty() && peers[0]->download_queue_time() > milliseconds(longest))
+ 				break;
+ 		}
+ 
 -- 
-2.56.1
+2.50.0
 
