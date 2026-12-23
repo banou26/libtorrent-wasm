@@ -1222,7 +1222,7 @@ rerun `make apply-patches`; rejected hunks must be reconciled manually.
 | 0005 | TCP peers are no longer dropped when `m_socket.available()` is unsupported. |
 | 0006 | The echoed uTP `timestamp_difference` is clamped to 1 us, which bypasses the peer's LEDBAT. |
 | 0007 | The UDP drain takes WASI's `EAGAIN` for "queue empty" too, so the read is armed again. |
-| 0008 | The uTP receive buffer capacity is a session-wide runtime setting. |
+| 0008 | The uTP receive buffer capacity is a session-wide runtime setting. The list of packets that came after a missing one is kept to the 255 bytes its length byte can say, which a window over about 2.7 MiB outgrows: the remote took the rest of a longer list for the peer's own bytes and closed the connection. |
 | 0009 | A late time-critical piece is rescued before the first one completes. |
 | 0010 | `forget_pieces`, for a streaming storage that dropped a piece's bytes. It lets go of the piece's block hashes as well where nothing has proven them. Kept, they passed once a peer gave the hash of their piece, and a hybrid torrent from a magnet took that for v1 and v2 hashes that disagree, stopped with an error and let go of every piece. |
 | 0011 | Peer exchange neither sends local addresses, which mean nothing to a peer outside that network, nor takes them from a peer. That covers the addresses `addPeerStream` makes up, and the local addresses a stream peer could otherwise name for the engine to dial. |

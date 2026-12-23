@@ -6,7 +6,8 @@ Subject: [PATCH] perf: make uTP receive buffer capacity a session-global
 
 ---
  include/libtorrent/aux_/utp_stream.hpp | 6 +++++-
- 1 file changed, 5 insertions(+), 1 deletion(-)
+ src/utp_stream.cpp                     | 4 ++++
+ 2 files changed, 9 insertions(+), 1 deletion(-)
 
 diff --git a/include/libtorrent/aux_/utp_stream.hpp b/include/libtorrent/aux_/utp_stream.hpp
 index 48b244f28..7a0e026bc 100644
@@ -32,6 +33,21 @@ index 48b244f28..7a0e026bc 100644
  
  	// this holds the 3 last delay measurements,
  	// these are the actual corrected delay measurements.
+diff --git a/src/utp_stream.cpp b/src/utp_stream.cpp
+index 8cb07df46..1ab962167 100644
+--- a/src/utp_stream.cpp
++++ b/src/utp_stream.cpp
+@@ -1552,6 +1552,10 @@ bool utp_socket_impl::send_pkt(int const flags)
+ 		// the pieces we have successfully received
+ 		sack = (m_inbuf.span() + 7) / 8;
+ 		if (sack > max_sack_size) sack = max_sack_size;
++		// WASM patch: the header says the length of this list in one byte. With a receive window over
++		// 2 MiB more than 255 * 8 packets can wait behind a missing one, and the remote read what lay
++		// past the stated length as payload, and closed the connection.
++		if (sack > 255) sack = 255;
+ 	}
+ 
+ 	int const header_size = int(sizeof(utp_header))
 -- 
 2.53.0
 
