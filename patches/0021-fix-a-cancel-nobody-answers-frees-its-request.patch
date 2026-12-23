@@ -19,7 +19,7 @@ index 307c43664..3cb10fd88 100644
  		{
  			return b.block == block
 diff --git a/src/peer_connection.cpp b/src/peer_connection.cpp
-index e9c8ce74b..a4c295bb6 100644
+index e9c8ce74b..7ceb572d7 100644
 --- a/src/peer_connection.cpp
 +++ b/src/peer_connection.cpp
 @@ -3775,6 +3775,7 @@ namespace libtorrent {
@@ -30,21 +30,22 @@ index e9c8ce74b..a4c295bb6 100644
  		it->not_wanted = true;
  
  		if (force) t->picker().abort_download(block, peer_info_struct());
-@@ -5129,6 +5130,26 @@ namespace libtorrent {
+@@ -5129,6 +5130,27 @@ namespace libtorrent {
  
  		int const piece_timeout = m_settings.get_int(settings_pack::piece_timeout);
  
 +		// WASM patch: WebTorrent sets the fast bit, and drops a cancelled request without the reject
 +		// that owes. The entry stayed in m_download_queue for good, where it takes a place and
 +		// request_a_block() never asks this peer for the block again. Not at once, since a block that
-+		// was on its way when the cancel left is still used.
++		// was on its way when the cancel left is still used: a peer has request_queue_time worth of
++		// them, and two seconds more are for the way.
 +		if (type() == connection_type::bittorrent)
 +		{
++			seconds const wait(m_settings.get_int(settings_pack::request_queue_time) + 2);
 +			std::vector<piece_block> unanswered;
 +			for (pending_block const& pb : m_download_queue)
 +			{
-+				if (pb.not_wanted && pb.block != m_receiving_block
-+					&& now - pb.cancelled > seconds(piece_timeout))
++				if (pb.not_wanted && pb.block != m_receiving_block && now - pb.cancelled > wait)
 +					unanswered.push_back(pb.block);
 +			}
 +			for (piece_block const& b : unanswered)
