@@ -38,9 +38,9 @@ const header = await session.read(handle, fileIndex, 0, 256 * 1024)
 
 Call `setStreamWindow` again on every seek and as playback advances, on a real
 position change rather than on every read: it copies a full piece-count vector
-across the boundary. A reader who goes on, from inside the window before or from
-right after it, keeps every request that is out. For one who jumped, the
-requests for pieces outside the new window are cancelled at every peer, or what
+across the boundary. A reader who goes on, or passes over pieces that are here,
+keeps every request that is out. For one who jumped past missing pieces, the
+requests for those outside the new window are cancelled at every peer, or what
 is needed now would wait behind them.
 
 `read()` resolves once the covering pieces have landed and rejects after 60 s

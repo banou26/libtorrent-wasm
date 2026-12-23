@@ -221,18 +221,28 @@ test('the window follows the playhead', async () => {
   } finally { session.destroy() }
 })
 
-test('only a reader who jumps has the requests that are out cancelled', async () => {
-  const { mod, session, pieceLength } = await setup()
-  // what the deadlines since the last look were set with: 1 leaves the requests alone, 0 lets libtorrent cancel them
+/** What the deadlines a call sets were set with: 1 leaves the requests that are out alone, 0 lets libtorrent cancel them. */
+const readers = ({ mod, numPieces, pieceLength, session }) => {
   const kept = () => [...new Set(mod.calls.splice(0).filter((c) => c.name === 'set_deadline').map((c) => c.args[3]))]
-  const plan = (...pieces) => {
-    session.setStreamWindow(1, pieces.map((piece) => ({ fileIndex: 0, offset: piece * pieceLength })), { windowPieces: 4 })
-    return kept()
+  return {
+    plan: (...pieces) => {
+      session.setStreamWindow(1, pieces.map((piece) => ({ fileIndex: 0, offset: piece * pieceLength })), { windowPieces: 4 })
+      return kept()
+    },
+    read: async (piece) => {
+      await assert.rejects(session.read(1, 0, piece * pieceLength, 1, { timeoutMs: 20 }), /did not arrive/)
+      return kept()
+    },
+    hold: (from, to) => {
+      mod.pushRecord(REC_STATE_UPDATE, stateUpdate({ numPieces, have: Array.from({ length: to - from }, (_, i) => from + i) }))
+      session.popAlerts()
+    },
   }
-  const read = async (piece) => {
-    await assert.rejects(session.read(1, 0, piece * pieceLength, 1, { timeoutMs: 20 }), /did not arrive/)
-    return kept()
-  }
+}
+
+test('only a reader who jumps has the requests that are out cancelled', async () => {
+  const rig = await setup()
+  const { plan, read } = readers(rig)
   try {
     assert.deepEqual(plan(0), [0], 'the first window')
     assert.deepEqual(plan(2), [1], 'two pieces on')
@@ -244,9 +254,21 @@ test('only a reader who jumps has the requests that are out cancelled', async ()
     assert.deepEqual(plan(13), [0], 'one piece back')
     assert.deepEqual(plan(14, 30), [0], 'a second reader somewhere else')
     assert.deepEqual(plan(15, 32), [1], 'both of them going on')
-    session.clearStreamWindow(1)
+    rig.session.clearStreamWindow(1)
     assert.deepEqual(plan(16, 33), [0], 'a window after there was none')
-  } finally { session.destroy() }
+  } finally { rig.session.destroy() }
+})
+
+test('a reader who passes over pieces that are here goes on too', async () => {
+  const rig = await setup()
+  const { hold, plan } = readers(rig)
+  try {
+    hold(0, 40)
+    plan(10)
+    assert.deepEqual(plan(40), [1], 'the first missing piece, far past the window')
+    assert.deepEqual(plan(20), [1], 'back over what is here')
+    assert.deepEqual(plan(60), [0], 'past missing pieces')
+  } finally { rig.session.destroy() }
 })
 
 test('two readers merge to the more urgent deadline per piece', async () => {

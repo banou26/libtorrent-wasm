@@ -991,11 +991,11 @@ export class Session {
    * small window, while the rest of the file stays at normal priority so the sequential cursor
    * walks it in index order.
    *
-   * Call it again on every seek and as playback advances. A reader who goes on, inside the window
-   * before or right after it, keeps every request that is out. One who jumped has those for pieces
-   * outside the new window cancelled at every peer. Each call copies a full piece-count vector across
-   * the boundary, so call it on a real position change, not on every read. Returns false if no claim
-   * could be resolved yet.
+   * Call it again on every seek and as playback advances. A reader who goes on, or passes over pieces
+   * that are here, keeps every request that is out. One who jumped past missing pieces has those for
+   * pieces outside the new window cancelled at every peer. Each call copies a full piece-count vector
+   * across the boundary, so call it on a real position change, not on every read. Returns false if no
+   * claim could be resolved yet.
    */
   setStreamWindow(handle: number, claims: StreamClaim[], opts: StreamWindowOptions = {}): boolean {
     const layout = this.filesByHandle.get(handle)
@@ -1062,10 +1062,17 @@ export class Session {
     return true
   }
 
-  /** Whether a reader at `piece` goes on from the window planned last: inside it, or right after it. */
+  /**
+   * Whether a reader at `piece` goes on from the window planned last, so that what is on order now is
+   * what comes next: nothing is missing between the piece they will wait for and that window.
+   */
   private goesOn(handle: number, piece: number): boolean {
     const window = this.windows.get(handle)
-    return !!window && (window.has(piece) || window.has(piece - 1))
+    if (!window) return false
+    const held = (p: number) => this.hasPieces(handle, p, p)
+    while (held(piece)) piece++
+    while (!window.has(piece) && !window.has(piece - 1) && held(piece - 1)) piece--
+    return window.has(piece) || window.has(piece - 1)
   }
 
   /**
