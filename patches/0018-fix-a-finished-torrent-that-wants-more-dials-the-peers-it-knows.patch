@@ -22,10 +22,10 @@ index c1a774314..ff9b565d9 100644
  
  		void update_peer(torrent_peer* p, peer_source_flags_t src
 diff --git a/src/torrent.cpp b/src/torrent.cpp
-index bea50f46e..45956c4cc 100644
+index bea50f46e..77ce0f7eb 100644
 --- a/src/torrent.cpp
 +++ b/src/torrent.cpp
-@@ -8800,6 +8800,19 @@ namespace {
+@@ -8800,6 +8800,24 @@ namespace {
  			leave_seed_mode(seed_mode_t::check_files);
  
  		TORRENT_ASSERT(!is_finished());
@@ -33,13 +33,18 @@ index bea50f46e..45956c4cc 100644
 +		// WASM patch: seeds and peers that only upload were counted out while this torrent was
 +		// finished, and with a count of 0 want_peers() is false and connect_one_peer(), which counts
 +		// again, is never called: nobody was dialled until a peer it did not know yet turned up.
-+		// last_connected is cleared as leaving upload mode does, since finishing closed those very
-+		// peers and min_reconnect_time (60 s) counts from there.
++		// Finishing also closed those very peers, and min_reconnect_time (60 s) counts from there. The
++		// wait ends for them alone. Any other peer, and one whose last dial failed, keeps it: a window
++		// that moves on every other second would use up the few dials a peer gets that is away for a
++		// moment, and dial one that hangs up by itself each time.
 +		if (m_peer_list)
 +		{
 +			torrent_state st = get_peer_list_state();
 +			m_peer_list->recalculate_connect_candidates(&st);
-+			for (auto pe : *m_peer_list) pe->last_connected = 0;
++			for (auto pe : *m_peer_list)
++			{
++				if ((pe->seed || pe->upload_only) && pe->failcount == 0) pe->last_connected = 0;
++			}
 +		}
 +
  		set_state(torrent_status::downloading);
