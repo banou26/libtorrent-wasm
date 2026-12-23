@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Banou <me@banou.dev>
+Date: Wed, 23 Dec 2026 13:30:00 +0900
+Subject: [PATCH] fix: refused hashes are asked for again
+
+---
+diff --git a/src/torrent.cpp b/src/torrent.cpp
+index 9340400e2..d59680e55 100644
+--- a/src/torrent.cpp
++++ b/src/torrent.cpp
+@@ -10674,6 +10674,18 @@ namespace {
+ 			// resource requests
+ 			p->second_tick(tick_interval_ms);
+ 		}
++
++		// WASM patch: a hash request that was refused may go out again after min_request_interval
++		// (3 s), but only a message from a peer sends it. A torrent that waits for hashes with every
++		// block in hears no more of them, and never passed a piece.
++		if (m_hash_picker && !is_finished())
++		{
++			for (auto p : m_connections)
++			{
++				if (p->type() != connection_type::bittorrent || p->in_handshake()) continue;
++				static_cast<bt_peer_connection*>(p)->maybe_send_hash_request();
++			}
++		}
+ #if TORRENT_ABI_VERSION <= 2
+ 		if (m_ses.alerts().should_post<stats_alert>())
+ 			m_ses.alerts().emplace_alert<stats_alert>(get_handle(), tick_interval_ms, m_stat);
