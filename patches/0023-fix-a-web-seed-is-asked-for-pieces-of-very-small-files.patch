@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Banou <me@banou.dev>
+Date: Wed, 23 Dec 2026 18:30:00 +0900
+Subject: [PATCH] fix: a web seed is asked for pieces of very small files
+
+---
+diff --git a/src/web_peer_connection.cpp b/src/web_peer_connection.cpp
+index f509ff351..d3d2dc65d 100644
+--- a/src/web_peer_connection.cpp
++++ b/src/web_peer_connection.cpp
+@@ -250,10 +250,9 @@ void web_peer_connection::on_connected()
+ 					have.clear_bit(k);
+ 			}
+ 		}
+-		// requests are built from the original file paths, renames don't
+-		// affect what is sent to the web seed
+-		aux::clear_expensive_pieces(t->torrent_file().orig_files()
+-			, int(m_url.size()), have);
++		// WASM patch: upstream takes off the pieces made of very small files here, those whose requests
++		// (one GET a file) come to more than a quarter of the piece. A web seed is often the only one who
++		// has them, and such a download never ended. max_request_size bounds a request either way.
+ 
+ 		if (have.all_set())
+ 		{
