@@ -110,7 +110,7 @@ const withSwarm = async (t, { rateLimits = null } = {}) => {
  * The engine keeps running after the settings pack is applied.
  *
  * Cheap and worth having on its own, because the way this call fails is not a wrong number, it is a
- * thread that never returns. apply_settings is an async_call (session_handle.cpp:1001) so it posts
+ * thread that never returns. apply_settings is an async_call (session_handle.cpp) so it posts
  * and returns, but nothing about the signature says so, and the sync_call next to it in the same
  * file is what hung the engine forever last time. No swarm, so this answers in under a second.
  */

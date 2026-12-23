@@ -5,7 +5,7 @@ Subject: [PATCH] feat: forget pieces a streaming storage dropped
 
 ---
 diff --git a/include/libtorrent/bt_peer_connection.hpp b/include/libtorrent/bt_peer_connection.hpp
-index f5f87c380..3162b7c16 100644
+index 32e6153b3..fe07dad91 100644
 --- a/include/libtorrent/bt_peer_connection.hpp
 +++ b/include/libtorrent/bt_peer_connection.hpp
 @@ -194,6 +194,8 @@ namespace libtorrent {
@@ -18,10 +18,10 @@ index f5f87c380..3162b7c16 100644
  		void set_ut_pex(std::weak_ptr<ut_pex_peer_store> ut_pex)
  		{ m_ut_pex = std::move(ut_pex); }
 diff --git a/include/libtorrent/torrent.hpp b/include/libtorrent/torrent.hpp
-index 3468274c4..2d689b5a8 100644
+index 3aa75b7d4..21243792c 100644
 --- a/include/libtorrent/torrent.hpp
 +++ b/include/libtorrent/torrent.hpp
-@@ -877,6 +877,16 @@ namespace libtorrent {
+@@ -907,6 +907,16 @@ namespace libtorrent {
  			return m_picker->have_piece(index);
  		}
  
@@ -38,32 +38,11 @@ index 3468274c4..2d689b5a8 100644
  #ifndef TORRENT_DISABLE_PREDICTIVE_PIECES
  		// a predictive piece is a piece that we might
  		// not have yet, but still announced to peers, anticipating that
-diff --git a/src/peer_connection.cpp b/src/peer_connection.cpp
-index c5523d1c2..9b5365a1b 100644
---- a/src/peer_connection.cpp
-+++ b/src/peer_connection.cpp
-@@ -2644,11 +2644,12 @@ namespace libtorrent {
- 	void peer_connection::reject_piece(piece_index_t const index)
- 	{
- 		TORRENT_ASSERT(is_single_thread());
--		for (auto i = m_requests.begin(), end(m_requests.end()); i != end; ++i)
-+		// WASM patch: upstream stepped over the request after each one it erased, so it rejected
-+		// every other match, and kept going to the end() it read before erasing, past the real end
-+		for (auto i = m_requests.begin(); i != m_requests.end();)
- 		{
--			peer_request const& r = *i;
--			if (r.piece != index) continue;
--			write_reject_request(r);
-+			if (i->piece != index) { ++i; continue; }
-+			write_reject_request(*i);
- 			i = m_requests.erase(i);
- 
- 			if (m_requests.empty())
 diff --git a/src/torrent.cpp b/src/torrent.cpp
-index 4f560cc7c..9bc15f893 100644
+index 2af129d0a..5bda65a40 100644
 --- a/src/torrent.cpp
 +++ b/src/torrent.cpp
-@@ -4521,6 +4521,85 @@ namespace {
+@@ -4575,6 +4575,86 @@ namespace {
  		return ret;
  	}
  
@@ -84,7 +63,7 @@ index 4f560cc7c..9bc15f893 100644
 +		if (seed)
 +		{
 +			if (std::none_of(pieces.begin(), pieces.end(), in_range)) return 0;
-+			m_have_all = false;
++			set_have_all(false);
 +			need_picker();
 +			m_picker->we_have_all();
 +			for (piece_index_t const index : pieces)
@@ -139,6 +118,7 @@ index 4f560cc7c..9bc15f893 100644
 +					stale.push_back(p);
 +			for (auto const p : stale) p->disconnect(errors::torrent_finished, operation_t::bittorrent);
 +			set_state(torrent_status::finished);
++			update_state_timers();
 +		}
 +		update_gauge();
 +		state_updated();

@@ -7,6 +7,7 @@ import test from 'node:test'
 
 import { PRIORITY, TORRENT_FLAG, TORRENT_STATE } from '../build/index.js'
 import { countingHost } from './rig/counting-host.mjs'
+import { bdecode } from './rig/make-torrent.mjs'
 import { waitFor } from './rig/peer-handshake.mjs'
 import { ScriptedPeer } from './rig/scripted-peer.mjs'
 import { MiB, fixture, startEngine, startSeeder, teardown } from './rig/stream-engine.mjs'
@@ -58,4 +59,17 @@ test('a torrent put in upload mode stays in it', async (t) => {
   // it says nothing in those minutes, and is let go in the same look at the clock
   await waitFor('the peer to time out', () => session.status(handle).numPeers === 0)
   assert.ok(session.status(handle).flags & TORRENT_FLAG.uploadMode, 'upload mode ended by itself')
+})
+
+test('a seed that forgets a piece stops counting the time it seeds, and not the time it holds all it wants', async (t) => {
+  const defer = teardown(t)
+  const { session, handle } = await startSeeder(defer, fixture(defer, MiB))
+  assert.deepEqual(session.forgetPieces(handle, [0]), { forgotten: 1, busy: 0 })
+  await waitFor('the torrent to read finished', () => session.status(handle)?.state === TORRENT_STATE.finished)
+
+  ahead += 61 * MINUTE
+  await waitFor('the hour to pass', () => session.status(handle).activeSeconds >= 61 * 60)
+  const saved = bdecode(Buffer.from(await session.saveResumeData(handle)))
+  assert.ok(saved.finished_time >= 61 * 60, `finished for ${saved.finished_time} s`)
+  assert.ok(saved.seeding_time < 60, `seeding for ${saved.seeding_time} s`)
 })

@@ -66,7 +66,7 @@ export const bdecode = (buf) => {
  * The private flag defaults OFF, and turning it on breaks a magnet-driven rig
  * outright. create_ut_metadata_plugin returns {} when `valid_metadata() && priv()`
  * (libtorrent/src/ut_metadata.cpp:631-637), torrent plugins attach exactly once at
- * add time (session_impl.cpp:4910-4919), and a seeder handed a .torrent already
+ * add time (session_impl::add_torrent), and a seeder handed a .torrent already
  * has valid metadata at that instant. So every seeder of a private torrent
  * refuses to serve metadata, ut_metadata never reaches the extended handshake,
  * and the leecher parks at "Loading metadata" forever with a completely healthy

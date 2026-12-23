@@ -8,7 +8,7 @@
 // The shim used to read all six endpoints inside ONE try block, so the first throw abandoned the
 // rest and the accepted fd was left with no remote address at all. getpeername then answered
 // ENOTCONN, and libtorrent calls remote_endpoint() the instant it accepts and returns with no alert
-// and no reply when that fails (libtorrent/src/session_impl.cpp:2989). The peer sees its connection
+// and no reply when that fails (session_impl::incoming_connection). The peer sees its connection
 // accepted and then silence.
 //
 // The delay below is 60ms, not @fkn/lib's one microtask, and the number is load-bearing. The shim

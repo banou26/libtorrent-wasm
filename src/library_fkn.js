@@ -206,7 +206,7 @@ addToLibrary({
      * in a browser against the live relay on 2026-08-15, on every accepted socket, in every realm.
      *
      * That matters because libtorrent calls remote_endpoint() the instant it accepts and, when the
-     * call fails, returns with NO alert and NO reply (libtorrent/src/session_impl.cpp:2989). A peer
+     * call fails, returns with NO alert and NO reply (session_impl::incoming_connection). A peer
      * would see its connection accepted and then silence, which is indistinguishable from the relay
      * never delivering it. Snapshot the endpoints once they read, and let accept() serve them from
      * the snapshot rather than from a getter whose timing it does not control.
@@ -1244,7 +1244,7 @@ addToLibrary({
     const newPath = UTF8ToString(newPathPtr)
     /**
      * status_t comes FIRST in libtorrent's reading of the result, so it decides the outcome on its
-     * own: torrent::on_storage_moved (torrent.cpp:8895) treats no_error and need_full_check as
+     * own: torrent::on_storage_moved treats no_error and need_full_check as
      * success and adopts `path` as the new save path, consulting the error only in the else branch.
      * Reporting an errno alongside status 0 therefore records a move that never happened.
      * Values are storage_defs.hpp:65-71: 0 no_error, 1 fatal_disk_error.

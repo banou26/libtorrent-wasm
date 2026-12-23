@@ -6,7 +6,7 @@
 // stop being true with no alert at all.
 //
 // The mechanism behind that: libtorrent snapshots a listen socket's endpoint between bind and
-// listen (session_impl.cpp:1790) and never refreshes it, so the announced number changes only when
+// listen (setup_listener) and never refreshes it, so the announced number changes only when
 // the shim tells the engine the udp socket moved. The sockets under it change on their own. When
 // the tunnel drops, both reopens try to reclaim the same number and, refused, take whatever is
 // free, which heals the socket; unless the announce followed, it names a port that now belongs to

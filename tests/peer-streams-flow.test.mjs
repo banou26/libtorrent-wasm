@@ -86,7 +86,7 @@ test('a peer that takes any number of requests and answers each at once stays un
 
   const [ours, theirs] = streamPipe()
   // It says it takes 65535 requests at once, the most libtorrent reads. The engine's own limit of
-  // 5000 holds all the same (patch 0012), as it does for a peer that says nothing, like WebTorrent.
+  // 5000 holds all the same, as it does for a peer that says nothing, like WebTorrent.
   const seed = new ScriptedPeer({
     infoHash: fx.meta.infoHash,
     socket: theirs,

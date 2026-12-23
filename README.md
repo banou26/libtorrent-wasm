@@ -9,7 +9,7 @@ talk real TCP and uTP to internet peers.
 ## Layout
 
 ```
-libtorrent/    # git submodule, pinned at the merge base from upstream RC_2_0
+libtorrent/    # git submodule, pinned at a commit of upstream's RC_2_0
 patches/       # *.patch files applied to libtorrent/ at build time
 src/           # the WASM port itself
   wrapper.cpp        - C++ entry points exposed to JS
@@ -239,9 +239,9 @@ What libtorrent would go on to wait for is dropped: a uTP socket's resends, a
 peer's bandwidth quota, and the `stopped` announce to each HTTP tracker the
 torrent announced to, whose connection is dialled and closed before a byte is
 sent. The aborted session is never freed, because libtorrent's destructors, run
-before those have ended, free a uTP socket after its packet pool and a peer
-after its socket. It stays in the module instance, which `createSession` makes
-for each session, and goes when the `Session` does.
+before those have ended, free a peer after its uTP socket. It stays in the
+module instance, which `createSession` makes for each session, and goes when
+the `Session` does.
 
 Freed as 0.3.24 frees it, a session destroyed with a uTP peer aborted inside the
 wasm (`Aborted(native code called abort())`), skipped the shim's teardown and
@@ -1226,7 +1226,6 @@ rerun `make apply-patches`; rejected hunks must be reconciled manually.
 | 0009 | A late time-critical piece is rescued before the first one completes. |
 | 0010 | `forget_pieces`, for a streaming storage that dropped a piece's bytes. |
 | 0011 | Peer exchange neither sends local addresses, which mean nothing to a peer outside that network, nor takes them from a peer. That covers the addresses `addPeerStream` makes up, and the local addresses a stream peer could otherwise name for the engine to dial. |
-| 0012 | A peer's `reqq` lowers the request queue and never raises it past `max_out_request_queue`, so no peer is asked for more than 5000 blocks at once, 78 MiB. The receive bound of a peer stream is sized from that. |
 | 0013 | A peer the engine dialled on an `addPeerStream` address is read as having no `ut_holepunch`, so no holepunch message goes to it and none from it is acted on. Asked for a rendezvous, a libtorrent 2.1 remote tells the peer we could not reach our address, and that peer then leaves our stream to it silent. Asked by one, the engine would tell an ordinary peer to connect to the made-up address. A peer that dialled in from `100.64.0.0/10` is an ordinary one and keeps its holepunch. |
 | 0014 | A uTP socket names the last sequence number it received, which the reset sent when the relay comes back has to acknowledge for a libtorrent remote to take it. |
 | 0015 | A uTP reset is numbered at the first packet its remote has not acknowledged, where upstream numbers it at random. A libtorrent remote drops a packet numbered past its reorder window before it reads the type, which is half of all numbers. |

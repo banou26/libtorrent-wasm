@@ -39,7 +39,7 @@ file(GLOB LT_SOURCES
 # the browser). Keep enum_net, file*, posix_* - they expose helpers
 # session_impl references at link time even when the code paths are turned
 # off via TORRENT_USE_*.
-list(FILTER LT_SOURCES EXCLUDE REGEX "/(mmap_storage|mmap_disk_io|file_view_pool|file_mapping|file_pointer|drive_info)\\.cpp$")
+list(FILTER LT_SOURCES EXCLUDE REGEX "/(mmap_storage|mmap_disk_io|file_view_pool|drive_info)\\.cpp$")
 
 # ----- libtorrent compile defines ------------------------------------------
 # Emscripten's wasm32-unknown-emscripten target doesn't set __linux__, so

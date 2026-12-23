@@ -604,8 +604,8 @@ static std::int32_t g_upload_rate_limit = 0;
 // OPPOSITE of libtorrent's own default. That inversion is deliberate and it is the difference
 // between the limit working and silently not.
 //
-// libtorrent ships ignore_limits_on_local_network = true (settings_pack.cpp:160) and the session
-// constructor calls init_peer_class_filter(true) (session_impl.cpp:678), which hands 10/8,
+// libtorrent ships ignore_limits_on_local_network = true (settings_pack.cpp:160) and
+// session_impl::start_session calls init_peer_class_filter(true), which hands 10/8,
 // 172.16/12, 192.168/16, 169.254/16, 127/8, fc00::/7, fe80::/10 and ::1 the LOCAL peer class
 // INSTEAD of the global one. The filter assigns rather than accumulates (ip_filter.cpp:216), so
 // such a peer carries no global class at all and the session ceiling never touches it. That is a
@@ -633,11 +633,11 @@ LT_API void lt_session_set_rate_limits(std::int32_t download_bps, std::int32_t u
   lt::settings_pack sp;
   sp.set_int(lt::settings_pack::download_rate_limit, g_download_rate_limit);
   sp.set_int(lt::settings_pack::upload_rate_limit, g_upload_rate_limit);
-  // its update callback re-runs init_peer_class_filter (session_impl.cpp:6815), so unlike most of
-  // the deprecated settings this one really does take effect on a live session
+  // its update callback re-runs init_peer_class_filter, so unlike most of the deprecated settings
+  // this one really does take effect on a live session
   sp.set_bool(lt::settings_pack::ignore_limits_on_local_network, !g_limit_local_peers);
   // safe from JS, unlike the matching getters. apply_settings is an async_call, so it posts the pack
-  // onto the io_context and returns (session_handle.cpp:1001). torrent_handle::download_limit() and
+  // onto the io_context and returns (session_handle.cpp). torrent_handle::download_limit() and
   // session_handle::get_settings() are sync_call_ret and would block this thread waiting for a
   // context that only runs inside lt_session_tick(), which is the deadlock lt_diag_listen_port()
   // shipped with. Nothing here ever reads a limit back out of the engine for that reason.
@@ -652,10 +652,10 @@ LT_API void lt_session_set_rate_limits(std::int32_t download_bps, std::int32_t u
 // lt_set_listen_port replaces the placeholder with a port the host has already bound on the relay
 // and is holding open, which is what makes the announced port true and inbound TCP reachable. The
 // host learns it by binding first and passes it here, because libtorrent snapshots a listen
-// socket's local_endpoint from getsockname between bind and listen (session_impl.cpp:1790) and
+// socket's local_endpoint from getsockname between bind and listen (setup_listener) and
 // never refreshes it, so on its own it never announces a port discovered later.
 // Zero, not a placeholder number. With no reservation the interfaces string is "0.0.0.0:0", which
-// announces as port 1 to trackers (make_announce_port, session_impl.cpp:1279) and omits the BEP-10
+// announces as port 1 to trackers (make_announce_port, session_impl.cpp) and omits the BEP-10
 // 'p' field entirely (bt_peer_connection.cpp guards on port != 0), so nothing is misdirected until
 // the shim knows the port the udp socket was granted (lt_session_set_external_port). The
 // previous 6882 was worse than useless once the relay began honouring named binds: its port space
@@ -774,9 +774,8 @@ LT_API int lt_session_destroy() {
   // libtorrent's order for a session on an io_context it does not own (session.hpp) is abort, free the
   // session, run the io_context until nothing is pending, free the proxy. What the abort leaves pending
   // cannot end within this call (a uTP socket waits out its resends, a peer its bandwidth quota), and
-  // libtorrent's destructors run before it has ended free uTP sockets after their packet pool and peers
-  // after their sockets. So the aborted session and its io_context are never freed: they go with the
-  // module instance, one per createSession.
+  // libtorrent's destructors run before it has ended free peers after their uTP sockets. So the aborted
+  // session and its io_context are never freed: they go with the module instance, one per createSession.
   auto& ioc = *g_session->ioc;
   auto const drain = [&ioc] { for (int i = 0; i < 1000 && ioc.poll() > 0; ++i) {} };
   // what this file posted (a remove) runs first, while the session it reaches through is whole
@@ -1230,7 +1229,7 @@ LT_API int lt_torrent_set_flags(std::uint32_t id, std::uint32_t flags, std::uint
 
 // Names a peer that Session.addPeerStream stands behind a made-up address (IPv4, host byte order),
 // so libtorrent dials it and the shim answers the dial with the stream. Not connect_peer: a new
-// torrent_peer assumes uTP (torrent_peer.cpp:182) and no flag clears that, so the TCP dial would
+// torrent_peer assumes uTP (torrent_peer.cpp) and no flag clears that, so the TCP dial would
 // wait behind one uTP attempt. Measured from the call to the dial: 4.1 to 5.4 s through
 // connect_peer, 0.19 to 1.24 s with supports_utp cleared.
 LT_API int lt_torrent_add_channel_peer(std::uint32_t id, std::uint32_t ipv4, int port) {

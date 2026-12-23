@@ -448,7 +448,7 @@ const listenFd = (FKN, library, net) => {
 
 /**
  * The regression. libtorrent calls remote_endpoint() the instant it accepts and, when that fails,
- * returns with NO alert and NO reply (libtorrent/src/session_impl.cpp:2989), so an accepted fd that
+ * returns with NO alert and NO reply (session_impl::incoming_connection), so an accepted fd that
  * cannot name its peer is a peer whose connection is accepted and then hears nothing back. That is
  * indistinguishable, from outside, from the relay never delivering the connection at all.
  *

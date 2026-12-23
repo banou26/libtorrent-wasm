@@ -12,7 +12,7 @@
 //   fkn/web src/lib/webvpn/net.ts:62-80     `_localAddress` / `_remoteAddress` set in a `.then()`
 //
 // libtorrent calls remote_endpoint() the instant it accepts and returns without an alert and
-// without a reply when it fails (libtorrent/src/session_impl.cpp:2989), so a socket handed over
+// without a reply when it fails (session_impl::incoming_connection), so a socket handed over
 // before its endpoints read is a peer that connects and then hears nothing. Reproducing the throw
 // is the only way a node test can see that.
 
