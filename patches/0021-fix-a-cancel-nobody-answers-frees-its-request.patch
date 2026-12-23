@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Banou <me@banou.dev>
+Date: Wed, 23 Dec 2026 13:30:00 +0900
+Subject: [PATCH] fix: a cancel nobody answers frees its request
+
+---
+diff --git a/include/libtorrent/peer_connection.hpp b/include/libtorrent/peer_connection.hpp
+index 307c43664..3cb10fd88 100644
+--- a/include/libtorrent/peer_connection.hpp
++++ b/include/libtorrent/peer_connection.hpp
+@@ -159,6 +159,9 @@ namespace aux {
+ 		// busy request at a time in each peer's queue
+ 		std::uint32_t busy:1;
+ 
++		// WASM patch: when the cancel for this block was sent, see second_tick()
++		time_point32 cancelled = (time_point32::max)();
++
+ 		bool operator==(pending_block const& b) const
+ 		{
+ 			return b.block == block
+diff --git a/src/peer_connection.cpp b/src/peer_connection.cpp
+index e9c8ce74b..a4c295bb6 100644
+--- a/src/peer_connection.cpp
++++ b/src/peer_connection.cpp
+@@ -3775,6 +3775,7 @@ namespace libtorrent {
+ 		// this request is already cancelled
+ 		if (it->not_wanted && !force) return;
+ 
++		if (!it->not_wanted) it->cancelled = aux::time_now32();
+ 		it->not_wanted = true;
+ 
+ 		if (force) t->picker().abort_download(block, peer_info_struct());
+@@ -5129,6 +5130,26 @@ namespace libtorrent {
+ 
+ 		int const piece_timeout = m_settings.get_int(settings_pack::piece_timeout);
+ 
++		// WASM patch: WebTorrent sets the fast bit, and drops a cancelled request without the reject
++		// that owes. The entry stayed in m_download_queue for good, where it takes a place and
++		// request_a_block() never asks this peer for the block again. Not at once, since a block that
++		// was on its way when the cancel left is still used.
++		if (type() == connection_type::bittorrent)
++		{
++			std::vector<piece_block> unanswered;
++			for (pending_block const& pb : m_download_queue)
++			{
++				if (pb.not_wanted && pb.block != m_receiving_block
++					&& now - pb.cancelled > seconds(piece_timeout))
++					unanswered.push_back(pb.block);
++			}
++			for (piece_block const& b : unanswered)
++			{
++				incoming_reject_request(t->to_req(b));
++				if (is_disconnecting()) return;
++			}
++		}
++
+ 		if (!m_download_queue.empty()
+ 			&& m_quota[download_channel] > 0
+ 			&& now - m_last_piece.get(m_connect) > seconds(piece_timeout))
