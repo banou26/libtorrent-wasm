@@ -991,11 +991,11 @@ export class Session {
    * small window, while the rest of the file stays at normal priority so the sequential cursor
    * walks it in index order.
    *
-   * Call it again on every seek and as playback advances. A reader who goes on, or passes over pieces
-   * that are here, keeps every request that is out. One who jumped past missing pieces has those for
-   * pieces outside the new window cancelled at every peer. Each call copies a full piece-count vector
-   * across the boundary, so call it on a real position change, not on every read. Returns false if no
-   * claim could be resolved yet.
+   * Call it again on every seek and as playback advances. As long as the first reader goes on, or
+   * passes over pieces that are here, every request that is out stays. Once it jumps past missing
+   * pieces, those for pieces outside the new window are cancelled at every peer. Each call copies a
+   * full piece-count vector across the boundary, so call it on a real position change, not on every
+   * read. Returns false if no claim could be resolved yet.
    */
   setStreamWindow(handle: number, claims: StreamClaim[], opts: StreamWindowOptions = {}): boolean {
     const layout = this.filesByHandle.get(handle)
@@ -1013,7 +1013,6 @@ export class Session {
     const ladder = new Map<number, number>()
 
     let first = 0
-    let goesOn = true
     let resolved = 0
     for (const claim of claims) {
       const file = layout.files[claim.fileIndex]
@@ -1027,7 +1026,6 @@ export class Session {
       const at = Math.min(Math.max(claim.offset, 0), Math.max(0, file.size - 1))
       const head = Math.min(Math.max(Math.floor((file.offset + at) / pieceLength), p0), p1)
       if (resolved === 1) first = head
-      goesOn &&= this.goesOn(handle, head)
       for (let k = 0; k < windowPieces; k++) {
         const p = head + k
         if (p > p1) break
@@ -1041,6 +1039,8 @@ export class Session {
     // No claim resolved, so there is no plan to write. Changing nothing beats writing a map that
     // says "want none of it", which with unclaimedPriority skip would stop the torrent outright.
     if (!resolved) return false
+    // the others are not asked: a film's index, claimed beside its first reader, is no jump
+    const goesOn = this.goesOn(handle, first)
 
     // Order is load-bearing. Clearing demotes every cleared piece to priority 1 rather than back to
     // the default, so the map has to be written after the clear and the ladder after the map.

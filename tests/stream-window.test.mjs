@@ -240,7 +240,7 @@ const readers = ({ mod, numPieces, pieceLength, session }) => {
   }
 }
 
-test('only a reader who jumps has the requests that are out cancelled', async () => {
+test('only a first reader who jumps has the requests that are out cancelled', async () => {
   const rig = await setup()
   const { plan, read } = readers(rig)
   try {
@@ -252,8 +252,8 @@ test('only a reader who jumps has the requests that are out cancelled', async ()
     assert.deepEqual(plan(9), [1], 'right after the window before')
     assert.deepEqual(plan(14), [0], 'one piece further than that')
     assert.deepEqual(plan(13), [0], 'one piece back')
-    assert.deepEqual(plan(14, 30), [0], 'a second reader somewhere else')
-    assert.deepEqual(plan(15, 32), [1], 'both of them going on')
+    assert.deepEqual(plan(14, 30), [1], 'a second reader somewhere else')
+    assert.deepEqual(plan(20, 31), [0], 'the first one jumping, the second going on')
     rig.session.clearStreamWindow(1)
     assert.deepEqual(plan(16, 33), [0], 'a window after there was none')
   } finally { rig.session.destroy() }
