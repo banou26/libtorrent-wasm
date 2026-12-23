@@ -1,0 +1,88 @@
+From 319ea85ca0ba5a93f551ed08a5d390f6fec645fe Mon Sep 17 00:00:00 2001
+From: Banou <me@banou.dev>
+Date: Wed, 23 Dec 2026 17:14:07 +0900
+Subject: [PATCH] experiment: the rescue's switches
+
+---
+ include/libtorrent/torrent.hpp |  4 ++++
+ src/session_impl.cpp           |  2 ++
+ src/torrent.cpp                | 14 +++++++++++---
+ 3 files changed, 17 insertions(+), 3 deletions(-)
+
+diff --git a/include/libtorrent/torrent.hpp b/include/libtorrent/torrent.hpp
+index 2d689b5a8..97dcfeb63 100644
+--- a/include/libtorrent/torrent.hpp
++++ b/include/libtorrent/torrent.hpp
+@@ -261,6 +261,9 @@ namespace libtorrent {
+ #endif
+ 	};
+ 
++	// the experiment's switches, set by the host
++	int lt_tune(int which);
++
+ 	struct TORRENT_EXTRA_EXPORT torrent_hot_members
+ 	{
+ 		torrent_hot_members(aux::session_interface& ses
+@@ -526,6 +529,7 @@ namespace libtorrent {
+ 			state_updated();
+ 		}
+ 
++		void urgent_tick();
+ 		void second_tick(int tick_interval_ms);
+ 
+ 		// see if we need to connect to web seeds, and if so,
+diff --git a/src/session_impl.cpp b/src/session_impl.cpp
+index 89b6cb781..06ef699bb 100644
+--- a/src/session_impl.cpp
++++ b/src/session_impl.cpp
+@@ -3543,6 +3543,8 @@ namespace {
+ 		m_ssl_utp_socket_manager.tick(now);
+ #endif
+ 
++		if (lt_tune(3) > 0) for (auto const& t : m_torrents) t->urgent_tick();
++
+ 		// only tick the following once per second
+ 		if (now - m_last_second_tick < seconds(1)) return;
+ 
+diff --git a/src/torrent.cpp b/src/torrent.cpp
+index d6c5072ae..a38397c3d 100644
+--- a/src/torrent.cpp
++++ b/src/torrent.cpp
+@@ -11154,6 +11154,11 @@ namespace {
+ 
+ 	} // anonymous namespace
+ 
++	void torrent::urgent_tick()
++	{
++		if (!m_time_critical_pieces.empty() && !upload_mode() && !is_paused()) request_time_critical_pieces();
++	}
++
+ 	void torrent::request_time_critical_pieces()
+ 	{
+ 		TORRENT_ASSERT(is_single_thread());
+@@ -11270,7 +11275,9 @@ namespace {
+ 			m_picker->piece_info(i.piece, pi);
+ 
+ 			// the number of "times" this piece has timed out.
+-			int timed_out = 0;
++			bool const due = !lt_tune(1) || i.deadline <= now;
++			int const at_least = due && lt_tune(2) > 1 ? lt_tune(2) - 1 : 0;
++			int timed_out = at_least;
+ 
+ 			int const blocks_in_piece = m_picker->blocks_in_piece(i.piece);
+ 
+@@ -11288,8 +11295,9 @@ namespace {
+ 				// if it's been more than half of the typical download time
+ 				// of a piece since we requested the last block, allow
+ 				// one more request per block
+-				timed_out = int(total_milliseconds(now - i.last_requested)
+-					/ std::max(int(avg_piece_time + m_piece_time_deviation / 2), 1));
++				int late_after = std::max(int(avg_piece_time + m_piece_time_deviation / 2), 1);
++				if (due && lt_tune(0) > 0) late_after = std::min(late_after, lt_tune(0));
++				timed_out = std::max(at_least, int(total_milliseconds(now - i.last_requested) / late_after));
+ 
+ #if TORRENT_DEBUG_STREAMING > 0
+ 				i.timed_out = timed_out;
+-- 
+2.56.1
+

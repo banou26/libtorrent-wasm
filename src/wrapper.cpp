@@ -74,6 +74,9 @@ static bool g_log_enabled = false;
 
 LT_API void lt_set_log(int on) { g_log_enabled = on != 0; }
 
+EM_JS(int, lt_tune_js, (int which), { return (globalThis.__ltTune && globalThis.__ltTune[which]) | 0; });
+namespace libtorrent { int lt_tune(int which) { return lt_tune_js(which); } }
+
 namespace {
 
 struct torrent_geometry {
