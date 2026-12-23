@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Banou <me@banou.dev>
+Date: Wed, 23 Dec 2026 21:00:00 +0900
+Subject: [PATCH] experiment: a window that moves on cancels nothing
+
+---
+diff --git a/include/libtorrent/torrent_handle.hpp b/include/libtorrent/torrent_handle.hpp
+index f809ab21a..25d4d8b9a 100644
+--- a/include/libtorrent/torrent_handle.hpp
++++ b/include/libtorrent/torrent_handle.hpp
+@@ -414,6 +414,12 @@ namespace aux {
+ 		// it's downloaded.
+ 		static constexpr deadline_flags_t alert_when_available = 0_bit;
+ 
++		// WASM patch: leaves the requests that are out alone. Without it the first
++		// deadline of a torrent that has none cancels every request for a piece
++		// without a deadline. That is right for a reader who jumped. One who goes on
++		// needs exactly those pieces next, and has them asked for a second time.
++		static constexpr deadline_flags_t keep_requests = 1_bit;
++
+ 		// This function sets or resets the deadline associated with a specific
+ 		// piece index (``index``). libtorrent will attempt to download this
+ 		// entire piece before the deadline expires. This is not necessarily
+diff --git a/src/request_blocks.cpp b/src/request_blocks.cpp
+index 72b13dc74..4fe32ddec 100644
+--- a/src/request_blocks.cpp
++++ b/src/request_blocks.cpp
+@@ -45,6 +45,7 @@ POSSIBILITY OF SUCH DAMAGE.
+ #include <vector>
+ 
+ namespace libtorrent {
++	int lt_tune(int which);
+ 
+ 	int source_rank(peer_source_flags_t const source_bitmask)
+ 	{
+@@ -86,7 +87,7 @@ namespace libtorrent {
+ 
+ 		// an urgent block waits at the peer behind the ordinary ones already asked
+ 		// of it, so while a piece is overdue there are few of those
+-		int const desired_queue_size = t.time_critical_overdue()
++		int const desired_queue_size = t.time_critical_overdue() && !lt_tune(3)
+ 			? std::min(int(c.desired_queue_size()), std::max(2, int(c.desired_queue_size()) / 4))
+ 			: int(c.desired_queue_size());
+ 
+@@ -180,8 +181,13 @@ namespace libtorrent {
+ 		// the last argument is if we should prefer whole pieces
+ 		// for this peer. If we're downloading one piece in 20 seconds
+ 		// then use this mode.
++		// a cancelled block is free in the picker at once, and is handed out first,
++		// but it cannot be asked of this peer again before the peer has answered the
++		// cancel. The loop below passes over those, so ask for that many more.
++		int const unanswered = lt_tune(1) ? int(std::count_if(dq.begin(), dq.end()
++			, [](pending_block const& b) { return b.not_wanted || b.timed_out; })) : 0;
+ 		picker_flags_t const flags = p.pick_pieces(*bits, interesting_pieces
+-			, num_requests, prefer_contiguous_blocks, c.peer_info_struct()
++			, num_requests + unanswered, prefer_contiguous_blocks, c.peer_info_struct()
+ 			, c.picker_options(), suggested, t.num_peers()
+ 			, ses.stats_counters());
+ 
+diff --git a/src/torrent.cpp b/src/torrent.cpp
+index 5a02d9417..afc8f2ff0 100644
+--- a/src/torrent.cpp
++++ b/src/torrent.cpp
+@@ -5445,7 +5445,7 @@ namespace {
+ 
+ 		// if this is the first time critical piece we add. in order to make it
+ 		// react quickly, cancel all the currently outstanding requests
+-		if (m_time_critical_pieces.empty())
++		if (m_time_critical_pieces.empty() && !(flags & torrent_handle::keep_requests))
+ 		{
+ 			// defer this by posting it to the end of the message queue.
+ 			// this gives the client a chance to specify multiple time-critical

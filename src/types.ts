@@ -65,7 +65,7 @@ export interface LtModule {
   _lt_torrent_queue_position(handle: number, where: number): number
   _lt_torrent_set_upload_limit(handle: number, bytesPerSecond: number): number
   _lt_torrent_set_download_limit(handle: number, bytesPerSecond: number): number
-  _lt_torrent_set_piece_deadline(handle: number, piece: number, deadlineMs: number): number
+  _lt_torrent_set_piece_deadline(handle: number, piece: number, deadlineMs: number, keep: number): number
   _lt_torrent_clear_piece_deadlines(handle: number): number
   _lt_torrent_reset_piece_deadline(handle: number, piece: number): number
   _lt_torrent_prioritize_pieces(handle: number, priosPtr: number, count: number): number

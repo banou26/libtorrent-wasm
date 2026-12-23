@@ -378,6 +378,13 @@ export const TORRENT_FLAG = {
   disablePex: 1 << 21,
   noVerifyFiles: 1 << 22,
   defaultDontDownload: 1 << 23,
+  /**
+   * Keep the peers that only upload when every wanted piece is here, and let them keep us. Without it
+   * a torrent that has all it wants loses its seeds in that moment, though it may want more a second
+   * later. For one somebody watches. It is no part of the resume data, and a complete torrent closes
+   * such peers all the same.
+   */
+  stayConnected: 1 << 30,
 } as const
 
 /** Where a torrent sits in libtorrent's queue can be moved by one step or to either end. */
@@ -571,6 +578,8 @@ type PieceWaiter = { handle: number, p0: number, p1: number, settle: (err?: Erro
 type ResumeWaiter = { handle: number, resolve: (data: Uint8Array) => void, reject: (err: Error) => void, timer: ReturnType<typeof setTimeout> }
 type ListWaiter<T> = { handle: number, resolve: (list: T[]) => void, timer: ReturnType<typeof setTimeout> }
 
+declare global { var __ltTune: number[] | undefined }
+
 export class Session {
   private mod: LtModule
   private storage: StorageBackend | null
@@ -599,7 +608,7 @@ export class Session {
   // a random start, so a session does not hand out the addresses the one before it did
   private nextStream = Math.floor(Math.random() * STREAM_ADDRESSES)
   private handles = new Set<number>()
-  private windows = new Set<number>()
+  private windows = new Map<number, ReadonlyMap<number, number>>()
 
   // `listeners` and `portOpen` are never stored: reachable() derives them from the shim on every
   // read, because they are the two fields that go stale on their own
@@ -955,7 +964,8 @@ export class Session {
     if (!this.hasPieces(handle, p0, p1)) {
       const deadlineMs = opts.deadlineMs === undefined ? 0 : opts.deadlineMs
       if (deadlineMs !== null) {
-        for (let p = p0; p <= p1; p++) this.mod._lt_torrent_set_piece_deadline(handle, p, deadlineMs)
+        const keep = globalThis.__ltTune?.[0] && this.windows.get(handle)?.has(p0) ? 1 : 0
+        for (let p = p0; p <= p1; p++) this.mod._lt_torrent_set_piece_deadline(handle, p, deadlineMs, keep)
         this.retainDeadlines(handle, p0, p1)
       }
       this.mod._lt_torrent_post_status(handle)
@@ -1002,6 +1012,9 @@ export class Session {
     if (kept) for (const { start, end } of opts.keep!) kept.fill(1, Math.max(0, start), Math.max(0, end))
     // piece -> deadline, keeping the most urgent where two readers overlap
     const ladder = new Map<number, number>()
+    const before = this.windows.get(handle)
+    // whether every reader is still inside the window before this one
+    let goesOn = !!globalThis.__ltTune?.[0]
 
     let resolved = 0
     for (const claim of claims) {
@@ -1015,6 +1028,7 @@ export class Session {
       for (let p = p0; p <= p1; p++) if (!kept || kept[p]) prios[p] = claimedPriority
       const at = Math.min(Math.max(claim.offset, 0), Math.max(0, file.size - 1))
       const head = Math.min(Math.max(Math.floor((file.offset + at) / pieceLength), p0), p1)
+      if (!before?.has(head)) goesOn = false
       for (let k = 0; k < windowPieces; k++) {
         const p = head + k
         if (p > p1) break
@@ -1036,13 +1050,15 @@ export class Session {
     // the ladder is the streaming half of this call, and a bulk transfer wants only the priorities:
     // see `deadlines` for what a deadline costs when nothing is waiting on a clock
     if (opts.deadlines !== false) {
-      for (const [piece, ms] of ladder) this.mod._lt_torrent_set_piece_deadline(handle, piece, ms)
-      this.windows.add(handle)
+      // the clear above left none, and the first one after that cancels every request for a later piece
+      // at every peer. A reader who jumped is rid of them, one who goes on needs those pieces next.
+      for (const [piece, ms] of ladder) this.mod._lt_torrent_set_piece_deadline(handle, piece, ms, goesOn ? 1 : 0)
+      this.windows.set(handle, ladder)
     } else {
       this.windows.delete(handle)
     }
     // the clear above took the in-flight reads' deadlines with it
-    this.reissueReadDeadlines(handle)
+    this.reissueReadDeadlines(handle, goesOn)
     if (opts.sequential !== false) this.setSequential(handle, true)
     return true
   }
@@ -1090,7 +1106,7 @@ export class Session {
     this.windows.delete(handle)
     this.mod._lt_torrent_clear_piece_deadlines(handle)
     this.prioritizePieces(handle, prios)
-    for (let p = p0; p <= p1; p++) this.mod._lt_torrent_set_piece_deadline(handle, p, (p - p0) * DEFAULT_DEADLINE_STEP_MS)
+    for (let p = p0; p <= p1; p++) this.mod._lt_torrent_set_piece_deadline(handle, p, (p - p0) * DEFAULT_DEADLINE_STEP_MS, 0)
     this.reissueReadDeadlines(handle)
   }
 
@@ -1176,7 +1192,7 @@ export class Session {
   }
 
   setPieceDeadline(handle: number, piece: number, deadlineMs: number) {
-    this.mod._lt_torrent_set_piece_deadline(handle, piece, deadlineMs)
+    this.mod._lt_torrent_set_piece_deadline(handle, piece, deadlineMs, 0)
   }
 
   /** Drops EVERY deadline on the torrent and leaves those pieces at priority 1, not the default 4.
@@ -1378,10 +1394,10 @@ export class Session {
   }
 
   // a clear takes every deadline, including the ones reads that are still parked depend on
-  private reissueReadDeadlines(handle: number) {
+  private reissueReadDeadlines(handle: number, keep = false) {
     const refs = this.deadlineRefs.get(handle)
     if (!refs) return
-    for (const piece of refs.keys()) this.mod._lt_torrent_set_piece_deadline(handle, piece, 0)
+    for (const piece of refs.keys()) this.mod._lt_torrent_set_piece_deadline(handle, piece, 0, keep ? 1 : 0)
   }
 
   /** Ask the engine to post a fresh status update (→ state_update record). */

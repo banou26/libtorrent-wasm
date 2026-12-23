@@ -74,6 +74,9 @@ static bool g_log_enabled = false;
 
 LT_API void lt_set_log(int on) { g_log_enabled = on != 0; }
 
+EM_JS(int, lt_tune_js, (int which), { return (globalThis.__ltTune && globalThis.__ltTune[which]) | 0; });
+namespace libtorrent { int lt_tune(int which) { return lt_tune_js(which); } }
+
 namespace {
 
 struct torrent_geometry {
@@ -691,6 +694,7 @@ LT_API int lt_session_create() {
   // 5000: at 20+ MiB/s x the default request_queue_time of 3s x 16 KiB blocks the desired queue size reaches ~4000; the old 1500 tripped outstanding_request_limit_reached and got peers snubbed because we could not keep them fed
   // the receive bound of a peer stream is sized from this number (STREAM_MAX_RECV_QUEUE, src/index.ts)
   sp.set_int(lt::settings_pack::max_out_request_queue, 5000);
+  sp.set_int(lt::settings_pack::request_queue_time, lt_tune_js(2) > 0 ? lt_tune_js(2) : 1);
   sp.set_int(lt::settings_pack::connections_limit, 500);
   sp.set_int(lt::settings_pack::peer_timeout, 240);
   // 30, not the old 120: a peer that stops delivering blocks it already holds is the thing that
@@ -1280,11 +1284,14 @@ LT_API int lt_torrent_set_download_limit(std::uint32_t id, std::int32_t bytes_pe
   return on_torrent(id, [bytes_per_second](lt::torrent_handle const& h) { h.set_download_limit(bytes_per_second); });
 }
 
-LT_API int lt_torrent_set_piece_deadline(std::uint32_t id, std::int32_t piece, std::int32_t deadline_ms) {
+// `keep` leaves the requests that are out alone. Without it the first deadline of a torrent that has none makes
+// libtorrent cancel every request for a piece without one.
+LT_API int lt_torrent_set_piece_deadline(std::uint32_t id, std::int32_t piece, std::int32_t deadline_ms, std::int32_t keep) {
   if (!g_session) return -1;
   auto* h = lookup_handle(id);
   if (!h || !h->is_valid()) return -1;
-  h->set_piece_deadline(lt::piece_index_t{piece}, deadline_ms);
+  h->set_piece_deadline(lt::piece_index_t{piece}, deadline_ms
+    , keep ? lt::torrent_handle::keep_requests : lt::deadline_flags_t{});
   return 0;
 }
 

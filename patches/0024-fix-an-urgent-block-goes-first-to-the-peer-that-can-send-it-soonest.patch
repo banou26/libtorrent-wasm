@@ -1,0 +1,136 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Banou <me@banou.dev>
+Date: Wed, 23 Dec 2026 21:00:00 +0900
+Subject: [PATCH] fix: an urgent block goes first to the peer that can send it soonest
+
+---
+diff --git a/include/libtorrent/peer_connection.hpp b/include/libtorrent/peer_connection.hpp
+index 3cb10fd88..31f977638 100644
+--- a/include/libtorrent/peer_connection.hpp
++++ b/include/libtorrent/peer_connection.hpp
+@@ -911,6 +911,9 @@ namespace aux {
+ 		// was the time
+ 		aux::relative_time m_last_unchoked;
+ 
++		// the payload this peer had sent when it last unchoked us
++		std::int64_t m_payload_at_unchoke = 0;
++
+ 		// the time we last choked this peer. min_time() in
+ 		// case we never unchoked it
+ 		aux::relative_time m_last_choke{aux::min_value};
+diff --git a/include/libtorrent/torrent.hpp b/include/libtorrent/torrent.hpp
+index 21243792c..2740103d4 100644
+--- a/include/libtorrent/torrent.hpp
++++ b/include/libtorrent/torrent.hpp
+@@ -1332,6 +1332,10 @@ namespace libtorrent {
+ #endif
+ 		}
+ 
++		// whether the most urgent piece is past its deadline
++		bool time_critical_overdue() const
++		{ return !m_time_critical_pieces.empty() && m_time_critical_pieces.front().deadline <= aux::time_now(); }
++
+ 		int get_suggest_pieces(std::vector<piece_index_t>& p
+ 			, typed_bitfield<piece_index_t> const& bits
+ 			, int const n)
+diff --git a/src/peer_connection.cpp b/src/peer_connection.cpp
+index 7ceb572d7..63b8dfe69 100644
+--- a/src/peer_connection.cpp
++++ b/src/peer_connection.cpp
+@@ -1094,19 +1094,33 @@ namespace libtorrent {
+ 		{
+ 			rate = m_download_rate_peak;
+ 		}
+-		else if (aux::time_now() - m_last_unchoked.get(m_connect) < seconds(5)
+-			&& m_statistics.total_payload_upload() < 2 * 0x4000)
++		else if (aux::time_now() - m_last_unchoked.get(m_connect) < seconds(5))
+ 		{
+-			// if we're have only been unchoked for a short period of time,
+-			// we don't know what rate we can get from this peer. Instead of assuming
+-			// the lowest possible rate, assume the average.
++			std::int64_t const sent = m_statistics.total_payload_download() - m_payload_at_unchoke;
++			if (sent >= t->block_size())
++			{
++				// the average rate takes seconds to warm up, so this peer is
++				// judged by what it sent since it unchoked us
++				std::int64_t const ms = std::max(std::int64_t(1)
++					, std::int64_t(total_milliseconds(aux::time_now() - m_last_unchoked.get(m_connect))));
++				rate = int(std::min(std::int64_t(std::numeric_limits<int>::max()), sent * 1000 / ms));
++			}
++			else
++			{
++				// if we're have only been unchoked for a short period of time,
++				// we don't know what rate we can get from this peer. Instead of assuming
++				// the lowest possible rate, assume the average.
++
++				int peers_with_requests = int(stats_counters()[counters::num_peers_down_requests]);
++				// avoid division by 0
++				if (peers_with_requests == 0) peers_with_requests = 1;
+ 
+-			int peers_with_requests = int(stats_counters()[counters::num_peers_down_requests]);
+-			// avoid division by 0
+-			if (peers_with_requests == 0) peers_with_requests = 1;
++				// TODO: this should be the global download rate
++				rate = t->statistics().transfer_rate(stat::download_payload) / peers_with_requests;
+ 
+-			// TODO: this should be the global download rate
+-			rate = t->statistics().transfer_rate(stat::download_payload) / peers_with_requests;
++				// at the start of a torrent nothing is known of any peer yet
++				if (rate == 0) rate = 50'000;
++			}
+ 		}
+ 		else
+ 		{
+@@ -1120,8 +1134,12 @@ namespace libtorrent {
+ 		// average of current rate and peak
+ //		rate = (rate + m_download_rate_peak) / 2;
+ 
+-		return milliseconds((std::int64_t(m_outstanding_bytes) + extra_bytes
+-			+ m_queued_time_critical * t->block_size() * 1000) / rate);
++		// what is on order counts like what is queued. It used to count for a
++		// thousandth of it, so a peer with seconds of blocks on order looked idle
++		// and a slow peer looked as good as a fast one.
++		std::int64_t const ahead = std::int64_t(m_outstanding_bytes) + extra_bytes
++			+ std::int64_t(m_queued_time_critical) * t->block_size();
++		return milliseconds(ahead * 1000 / rate);
+ 	}
+ 
+ 	void peer_connection::add_stat(std::int64_t const downloaded, std::int64_t const uploaded)
+@@ -1769,6 +1787,7 @@ namespace libtorrent {
+ 
+ 		m_peer_choked = false;
+ 		m_last_unchoked.set(m_connect, aux::time_now());
++		m_payload_at_unchoke = m_statistics.total_payload_download();
+ 		if (is_disconnecting()) return;
+ 
+ 		if (is_interesting())
+@@ -4041,7 +4060,9 @@ namespace libtorrent {
+ 			|| t->state() == torrent_status::downloading_metadata)
+ 			return;
+ 
+-		if (int(m_download_queue.size()) >= m_desired_queue_size
++		// a time critical block goes out past a full queue, as the loop below allows
++		if ((int(m_download_queue.size()) >= m_desired_queue_size
++				&& m_queued_time_critical == 0)
+ 			|| t->upload_mode()) return;
+ 
+ 		bool const empty_download_queue = m_download_queue.empty();
+diff --git a/src/request_blocks.cpp b/src/request_blocks.cpp
+index 39213a5fc..72b13dc74 100644
+--- a/src/request_blocks.cpp
++++ b/src/request_blocks.cpp
+@@ -84,9 +84,11 @@ namespace libtorrent {
+ 
+ 		bool const time_critical_mode = t.num_time_critical_pieces() > 0;
+ 
+-		// in time critical mode, only have 1 outstanding request at a time
+-		// via normal requests
+-		int const desired_queue_size = c.desired_queue_size();
++		// an urgent block waits at the peer behind the ordinary ones already asked
++		// of it, so while a piece is overdue there are few of those
++		int const desired_queue_size = t.time_critical_overdue()
++			? std::min(int(c.desired_queue_size()), std::max(2, int(c.desired_queue_size()) / 4))
++			: int(c.desired_queue_size());
+ 
+ 		int num_requests = desired_queue_size
+ 			- int(c.download_queue().size())
