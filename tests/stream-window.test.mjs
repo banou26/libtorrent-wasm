@@ -52,6 +52,7 @@ const makeModule = () => {
     _lt_alerts_size: () => alertLen,
     _lt_alerts_data: () => ALERTS_AT,
     _lt_alerts_clear: () => { alertLen = 0 },
+    _lt_session_set_request_queue_time: (seconds) => log('queue_time', seconds),
     _lt_torrent_post_status: (h) => log('post_status', h),
     _lt_torrent_set_sequential: (h, on) => log('set_sequential', h, on),
     _lt_torrent_set_piece_deadline: (h, p, ms, keep) => log('set_deadline', h, p, ms, keep),
@@ -482,6 +483,26 @@ test('clearStreamWindow and prioritizeRange clear before they write, like setStr
     assert.equal(order[0], 'clear_deadlines')
     assert.equal(order[1], 'prioritize_pieces')
     assert.equal(order[2], 'set_deadline')
+  } finally { session.destroy() }
+})
+
+test('each peer has a second of blocks on order while anybody reads, and three when nobody does', async () => {
+  const { mod, session } = await setup()
+  mod.pushRecord(REC_TORRENT_READY, torrentReady({ handle: 2, pieceLength: 1024, files: [{ path: 'b.mkv', size: 100 * 1024 }] }).bytes)
+  session.popAlerts()
+  const told = () => mod.calls.splice(0).filter((c) => c.name === 'queue_time').map((c) => c.args[0])
+  const plan = (handle, offset, opts) => session.setStreamWindow(handle, [{ fileIndex: 0, offset }], opts)
+  try {
+    plan(1, 0, { deadlines: false })
+    assert.deepEqual(told(), [], 'a save, which nobody waits on')
+    plan(1, 0)
+    plan(1, 4096)
+    plan(2, 0)
+    assert.deepEqual(told(), [1], 'the first reader')
+    session.clearStreamWindow(1)
+    assert.deepEqual(told(), [], 'one of two gone')
+    session.removeTorrent(2)
+    assert.deepEqual(told(), [3], 'the other gone with its torrent')
   } finally { session.destroy() }
 })
 

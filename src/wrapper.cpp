@@ -622,6 +622,14 @@ static std::int32_t g_upload_rate_limit = 0;
 // limiter was never applied to.
 static bool g_limit_local_peers = true;
 
+// How many seconds of blocks each peer has on order. Safe on a live session, as below.
+LT_API void lt_session_set_request_queue_time(std::int32_t seconds) {
+  if (!g_session || !g_session->ses) return;
+  lt::settings_pack sp;
+  sp.set_int(lt::settings_pack::request_queue_time, seconds);
+  g_session->ses->apply_settings(std::move(sp));
+}
+
 // Negative means leave that setting alone, so any one of the three can be changed without having to
 // know the others. Anything else is clamped at 0, which libtorrent reads as unlimited.
 LT_API void lt_session_set_rate_limits(std::int32_t download_bps, std::int32_t upload_bps,
@@ -688,11 +696,9 @@ LT_API int lt_session_create() {
   sp.set_int(lt::settings_pack::send_buffer_watermark, 5 * 1024 * 1024);
   sp.set_int(lt::settings_pack::send_buffer_low_watermark, 512 * 1024);
   sp.set_int(lt::settings_pack::send_buffer_watermark_factor, 150);
-  // 5000: at 80 MiB/s, one second (request_queue_time) of 16 KiB blocks. An earlier 1500 was reached, which got peers snubbed because we could not keep them fed
+  // 5000: at 20 MiB/s and more, libtorrent's 3 s (request_queue_time) are about 4000 blocks of 16 KiB. An earlier 1500 was reached, which got peers snubbed because we could not keep them fed
   // the receive bound of a peer stream is sized from this number (STREAM_MAX_RECV_QUEUE, src/index.ts)
   sp.set_int(lt::settings_pack::max_out_request_queue, 5000);
-  // One second of blocks asked ahead of each peer, not libtorrent's three: a piece somebody waits for stands behind them.
-  sp.set_int(lt::settings_pack::request_queue_time, 1);
   sp.set_int(lt::settings_pack::connections_limit, 500);
   sp.set_int(lt::settings_pack::peer_timeout, 240);
   // 30, not the old 120: a peer that stops delivering blocks it already holds is the thing that

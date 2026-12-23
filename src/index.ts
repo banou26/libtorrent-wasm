@@ -707,7 +707,7 @@ export class Session {
       clearTimeout(w.timer); w.reject(new Error(`save_resume_data: torrent ${handle} was removed`)); return false
     })
     this.handles.delete(handle)
-    this.windows.delete(handle)
+    this.noteWindow(handle)
     this.filesByHandle.delete(handle)
     this.bitfieldByHandle.delete(handle)
     this.statusByHandle.delete(handle)
@@ -1050,16 +1050,26 @@ export class Session {
     // see `deadlines` for what a deadline costs when nothing is waiting on a clock
     if (opts.deadlines !== false) {
       for (const [piece, ms] of ladder) this.mod._lt_torrent_set_piece_deadline(handle, piece, ms, Number(goesOn))
-      this.windows.set(handle, ladder)
-    } else {
-      this.windows.delete(handle)
     }
+    this.noteWindow(handle, opts.deadlines !== false ? ladder : undefined)
     // the clear above took the in-flight reads' deadlines with it
     this.reissueReadDeadlines(handle, goesOn)
     // in file order from the first reader on, and what is missing before comes last: a reader who
     // jumped had the gap behind filled first, and nothing but the window ahead
     if (opts.sequential !== false) this.mod._lt_torrent_set_sequential(handle, 1, first)
     return true
+  }
+
+  /**
+   * Notes a torrent's window, or with none that it has gone. A piece somebody waits for stands behind everything its peer
+   * has on order, so that is one second's worth while anybody reads. Without a reader it is libtorrent's three, as one
+   * let peers run idle: a plain download from peers 600 ms away took 13 % longer.
+   */
+  private noteWindow(handle: number, ladder?: ReadonlyMap<number, number>) {
+    const read = this.windows.size > 0
+    if (ladder) this.windows.set(handle, ladder)
+    else this.windows.delete(handle)
+    if (read !== (this.windows.size > 0)) this.mod._lt_session_set_request_queue_time(read ? 3 : 1)
   }
 
   /**
@@ -1086,7 +1096,7 @@ export class Session {
 
   /** Drop the streaming window: no deadlines, every piece back to normal, sequential off. */
   clearStreamWindow(handle: number) {
-    this.windows.delete(handle)
+    this.noteWindow(handle)
     this.mod._lt_torrent_clear_piece_deadlines(handle)
     const layout = this.filesByHandle.get(handle)
     // not optional: clearing deadlines leaves those pieces at priority 1, below default
@@ -1115,7 +1125,7 @@ export class Session {
     // leaves everything past its end untouched at whatever the previous call set
     const prios = new Uint8Array(numPieces).fill(PRIORITY.normal)
     for (let p = p0; p <= p1; p++) prios[p] = PRIORITY.top
-    this.windows.delete(handle)
+    this.noteWindow(handle)
     this.mod._lt_torrent_clear_piece_deadlines(handle)
     this.prioritizePieces(handle, prios)
     for (let p = p0; p <= p1; p++) this.mod._lt_torrent_set_piece_deadline(handle, p, (p - p0) * DEFAULT_DEADLINE_STEP_MS, 0)

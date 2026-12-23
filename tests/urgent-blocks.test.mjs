@@ -22,6 +22,8 @@ const setup = async (t, size, length) => {
   const { session, running } = await startEngine(defer, path.join(fx.root, 'leech'))
   const handle = await running(session.addTorrentFile(torrent, '/dl'))
   session.setSequential(handle, true)
+  // as while somebody reads
+  session.mod._lt_session_set_request_queue_time(1)
   return {
     last: pieces - 1,
     /** A seed that sends `bytesPerSecond`, or nothing when that is 0. It never sends the first block of the piece `except`. */

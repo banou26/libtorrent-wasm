@@ -32,6 +32,6 @@ test('a peer that leaves cancels unanswered is asked for the blocks again', asyn
   // as an app does for a read that has waited too long
   for (let piece = 0; piece < fx.meta.pieces; piece++) session.cancelPieceRequests(handle, piece)
   serves = true
-  // blocks that were on their way get 3 s: request_queue_time, and two more
+  // blocks that were on their way get 5 s: request_queue_time, and two more
   await waitFor('the download to end', () => done(session, handle), 9000)
 })
