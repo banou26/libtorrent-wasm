@@ -30,8 +30,8 @@ export interface SessionOptions {
   /**
    * Reserve a real listen port before starting the session, so the port the engine announces is one
    * peers can actually reach. On by default; it costs two relay round trips, overlapped with the
-   * WASM load. Set false to start on an unreachable placeholder port, which leaves inbound TCP
-   * dark but skips the round trips.
+   * WASM load. Set false to skip the round trips: the port the UDP socket is granted is announced
+   * once it is known, and inbound TCP stays dark.
    */
   reserveListenPort?: boolean
   /**
@@ -273,10 +273,11 @@ export interface Reachability {
   /** The most recent inbound connection, or null if nobody has ever dialled in. */
   lastInbound: InboundPeer | null
   /**
-   * The port announced to trackers and the DHT, or null when no reservation was made. It starts as
-   * the port reserved on the relay for this session, on both TCP and UDP, and follows the udp socket
-   * when a reopen lands it on another number. It is distinct from `listening`, which only reports
-   * what libtorrent believes, and from `listeners`, which reports what is actually bound.
+   * The port announced to trackers and the DHT, or null while there is none. It starts as the port
+   * reserved on the relay for this session, on both TCP and UDP, or without a reservation as the one
+   * the udp socket is granted later, and follows that socket when a reopen lands it on another
+   * number. It is distinct from `listening`, which only reports what libtorrent believes, and from
+   * `listeners`, which reports what is actually bound.
    */
   port: number | null
   /**
@@ -288,7 +289,7 @@ export interface Reachability {
    * Whether `port` is a number anyone can still reach: some live socket is holding it.
    *
    * False covers two situations that look the same from outside, and `listeners` is what separates
-   * them: nothing was ever reserved (`port` null), or the tunnel under the sockets dropped and they
+   * them: no port was granted yet (`port` null), or the tunnel under the sockets dropped and they
    * are healing (`healing` set). Neither should be reported to a user as a working inbound port.
    */
   portOpen: boolean
@@ -1546,8 +1547,7 @@ export class Session {
    * which is the distinction that decides whether to look at the engine or at the network.
    */
   reachable(): Reachability {
-    const reserved = this.reachability.port
-    const port = reserved === null ? null : this.shim()?.announced || reserved
+    const port = this.shim()?.announced || this.reachability.port
     const listeners = this.listeners()
     return {
       listening: { ...this.reachability.listening },

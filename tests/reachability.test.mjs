@@ -113,17 +113,17 @@ test('a udp socket healed onto another port moves the announce, and that port re
   assert.deepEqual([reach.port, reach.portOpen], [45678, true])
 })
 
-test('no reservation is never open, whatever is bound', (t) => {
-  const mod = stubModule([up('udp', 51234)])
-  mod.__FKN.announced = 51234
+test('with no reservation there is no port until the udp socket is granted one, which then reads as open', (t) => {
+  const mod = stubModule([])
+  mod.__FKN.announced = 0
   const session = new Session(mod, { tickIntervalMs: 1 << 30 })
   t.after(() => session.destroy())
   session.setReservedPort(null)
-  const reach = session.reachable()
-  assert.equal(reach.port, null)
-  // an ephemeral socket receives nothing inbound: wrapper.cpp announced the placeholder, and
-  // make_announce_port turns that into 1, a port that belongs to nobody
-  assert.equal(reach.portOpen, false)
+  assert.deepEqual([session.reachable().port, session.reachable().portOpen], [null, false])
+
+  mod.__FKN.announced = 51234
+  mod.__FKN.listeners = () => [up('udp', 51234)]
+  assert.deepEqual([session.reachable().port, session.reachable().portOpen], [51234, true])
 })
 
 /**

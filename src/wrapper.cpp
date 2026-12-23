@@ -653,10 +653,11 @@ LT_API void lt_session_set_rate_limits(std::int32_t download_bps, std::int32_t u
 // and is holding open, which is what makes the announced port true and inbound TCP reachable. The
 // host learns it by binding first and passes it here, because libtorrent snapshots a listen
 // socket's local_endpoint from getsockname between bind and listen (session_impl.cpp:1790) and
-// never refreshes it, so a port discovered later can never be announced.
+// never refreshes it, so on its own it never announces a port discovered later.
 // Zero, not a placeholder number. With no reservation the interfaces string is "0.0.0.0:0", which
 // announces as port 1 to trackers (make_announce_port, session_impl.cpp:1279) and omits the BEP-10
-// 'p' field entirely (bt_peer_connection.cpp guards on port != 0), so nothing is misdirected. The
+// 'p' field entirely (bt_peer_connection.cpp guards on port != 0), so nothing is misdirected until
+// the shim knows the port the udp socket was granted (lt_session_set_external_port). The
 // previous 6882 was worse than useless once the relay began honouring named binds: its port space
 // is shared by every client of a region, so announcing 6882 pointed trackers and PEX at whichever
 // other client happened to be holding it.
@@ -1525,9 +1526,10 @@ LT_API int lt_session_redial_cut_peers() {
 }
 
 // Announce `port` to trackers and the DHT from now on, at once: the shim calls it when the udp socket
-// heals on another port (library_fkn.js, announce). libtorrent caches its listen ports at setup and
-// every announce path reads tcp/udp_external_port(), which return the first non-zero mapping port;
-// NAT-PMP is off in this build, so nothing else writes its slot. 0 clears it.
+// comes up on a port they were not told, or have forgotten (library_fkn.js, announce). libtorrent
+// caches its listen ports at setup and every announce path reads tcp/udp_external_port(), which return
+// the first non-zero mapping port; NAT-PMP is off in this build, so nothing else writes its slot. 0
+// clears it.
 LT_API int lt_session_set_external_port(int port) {
   if (!g_session || port < 0 || port > 65535) return -1;
   boost::asio::post(*g_session->ioc, [port] {

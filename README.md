@@ -274,8 +274,11 @@ sockets under them, so libtorrent never sees the outage:
   relay that lost the connection holds the port for the old session a while.
   After that, a refusal of it is followed at once by a retry on any free port,
   so a relay that comes back with the port free still hands it back, and only
-  a number somebody else took is given up. That new port is then not announced
-  anywhere, and `reachable().portOpen` reads false.
+  a number somebody else took is given up. That new port is then announced to
+  trackers and the DHT, at once and again 30 s later, and `reachable().port`
+  names it. After an outage of more than 10 minutes (`ANNOUNCE_AFTER_MS`) the
+  same port is announced again too: each try that failed meanwhile put a
+  tracker's next one off, by up to an hour.
 - When the UDP socket comes back more than 4 s after the drop
   (`REDIAL_AFTER_MS`), which is a relay away for more than about 3 s, every uTP
   peer the engine can dial back is sent a reset and disconnected, and once the
@@ -666,7 +669,7 @@ once more, and each remote keeps its end of the old connection until its own sta
 | our peer id, and each offer id | exactly 20 bytes |
 | when a local description is read | gathering complete, or 300 ms after the first reflexive candidate, or 3 s |
 | announce interval | the tracker's, kept within 60 to 600 s; 120 s until it answers |
-| a lost tracker socket | opened again after 10 s, doubling to 10 min, plus up to a quarter |
+| a lost tracker socket | opened again after 10 s, doubling to 10 min, plus up to a quarter, and at once when the browser is online again |
 | a stream's send queue | stops at 1 MiB, resumes at 256 KiB, in messages of 16 KiB or the remote's limit if smaller |
 | what a stream keeps before anything reads it | 1 MiB |
 | bytes the page has passed to a worker that has not taken them yet | 32 MiB, then the page closes the link |

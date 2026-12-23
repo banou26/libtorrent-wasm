@@ -86,6 +86,8 @@ const rig = (t, family = 'IPv4') => {
   const udp = { kind: 'udp', family, nonblock: false, socket: null, udpRecv: [], reopenAttempts: 0 }
   FKN.newFd(udp)
   FKN.attachUdp(udp)
+  // as adopting the reserved socket leaves it
+  FKN.announced = HOME
   udp.socket.bind(HOME, '0.0.0.0')
   udp.bound = true
   const tcp = { kind: 'tcp-listen', family, nonblock: false, acceptQueue: [] }
@@ -236,7 +238,35 @@ test('a udp socket healed on another port is announced, at once and again ANNOUN
   assert.equal(FKN.announced, 0, 'a destroyed session kept the port it announced')
 })
 
-test('control: a udp socket healed on the announced port is never announced', (t) => {
+test('with nothing reserved, the port the udp socket is granted in the end is announced', (t) => {
+  const { FKN, relay, calls } = rig(t)
+  FKN.announced = 0
+  const udp = { kind: 'udp', family: 'IPv4', nonblock: false, socket: null, udpRecv: [], reopenAttempts: 0 }
+  FKN.newFd(udp)
+  FKN.attachUdp(udp)
+  udp.socket.bind(0, '0.0.0.0')
+  udp.bound = true
+  advance(t, 30)
+  const at = Date.now()
+  assert.equal(udp.localPort, relay.next.udp - 1)
+  advance(t, FKN.ANNOUNCE_AGAIN_MS + STEP)
+  assert.deepEqual(calls, [{ port: udp.localPort, at }, { port: udp.localPort, at: at + FKN.ANNOUNCE_AGAIN_MS }])
+})
+
+test('the announced port given back after more than ten minutes is announced again', (t) => {
+  const { FKN, relay, calls, udp, drop, heal } = rig(t)
+  relay.away = true
+  drop(udp)
+  advance(t, FKN.ANNOUNCE_AFTER_MS)
+  relay.away = false
+  heal(udp)
+  const at = Date.now()
+  assert.equal(udp.localPort, HOME)
+  advance(t, FKN.ANNOUNCE_AGAIN_MS + STEP)
+  assert.deepEqual(calls, [{ port: HOME, at }, { port: HOME, at: at + FKN.ANNOUNCE_AGAIN_MS }])
+})
+
+test('control: a udp socket healed on the announced port sooner is never announced', (t) => {
   const { FKN, relay, calls, udp, drop, heal } = rig(t)
   relay.away = true
   drop(udp)

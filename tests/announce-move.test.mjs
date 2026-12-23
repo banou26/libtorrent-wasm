@@ -28,12 +28,12 @@ const tracker = (t) => new Promise((resolve) => {
   server.listen(0, '127.0.0.1', () => resolve({ announces, url: `http://127.0.0.1:${server.address().port}/announce` }))
 })
 
-/** A leech announced on its reserved port, then moved: its relay dropped and back with that port refused. */
-const moved = async (t, noExport) => {
+/** A leech behind a relay, announced to a tracker of its own. */
+const leech = async (t, options) => {
   const { announces, url } = await tracker(t)
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lt-announce-move-'))
   const magnet = `magnet:?xt=urn:btih:${crypto.randomBytes(20).toString('hex')}&dn=move&tr=${encodeURIComponent(url)}`
-  const worker = new Worker(ENGINE, { workerData: { role: 'leech', dir, magnet, relay: true, noExport } })
+  const worker = new Worker(ENGINE, { workerData: { role: 'leech', dir, magnet, relay: true, ...options } })
   t.after(async () => {
     await worker.terminate()
     fs.rmSync(dir, { recursive: true, force: true })
@@ -59,20 +59,25 @@ const moved = async (t, noExport) => {
     await until('the started announce', () => announces.slice(from).some((a) => a.event === 'started'), 10_000)
     return [...new Set(announces.slice(from).map((a) => a.port))]
   }
+  return { announces, worker, until, pauseResume, last: () => last }
+}
 
-  const old = await until('the first announce', () => last?.port && announces.some((a) => a.port === last.port) && last.port, 30_000)
+/** A leech announced on its reserved port, then moved: its relay dropped and back with that port refused. */
+const moved = async (t, noExport) => {
+  const { announces, worker, until, pauseResume, last } = await leech(t, { noExport })
+  const old = await until('the first announce', () => last()?.port && announces.some((a) => a.port === last().port) && last().port, 30_000)
   worker.postMessage('drop')
   await sleep(300)
   worker.postMessage({ restore: { portsGone: GONE } })
   const port = await until('the udp socket back on another port', () => {
-    const udp = last?.listeners.find((l) => l.transport === 'udp')
+    const udp = last()?.listeners.find((l) => l.transport === 'udp')
     return udp?.up && udp.port !== old && udp.port
   }, 10_000)
-  return { announces, old, port, until, pauseResume, last: () => last }
+  return { announces, old, port, until, pauseResume, last }
 }
 
-describe('a udp socket that heals on another port', { concurrency: true }, () => {
-  it('is announced to the tracker within seconds, and on every announce after', async (t) => {
+describe('the port a tracker is told', { concurrency: true }, () => {
+  it('is the new one within seconds of the udp socket healing on another, and on every announce after', async (t) => {
     const { announces, port, until, pauseResume, last } = await moved(t, false)
     const healedAt = Date.now()
     await until('an announce of the new port', () => announces.some((a) => a.port === port), 8_000)
@@ -85,5 +90,14 @@ describe('a udp socket that heals on another port', { concurrency: true }, () =>
     const { announces, old, port, pauseResume } = await moved(t, true)
     assert.deepEqual(await pauseResume(), [old])
     assert.ok(!announces.some((a) => a.port === port), `the new port was announced: ${JSON.stringify(announces)}`)
+  })
+
+  it('is the one the udp socket was granted where none was reserved, on the second try at the latest', async (t) => {
+    const { announces, until, pauseResume, last } = await leech(t, { reserveListenPort: false })
+    const port = await until('the udp socket up', () => last()?.listeners.find((l) => l.transport === 'udp' && l.up)?.port, 10_000)
+    // the first announce may be on its way by then, which leaves it to the one ANNOUNCE_AGAIN_MS later
+    await until('an announce of its port', () => announces.some((a) => a.port === port), 40_000)
+    assert.deepEqual([last().port, last().portOpen], [port, true])
+    assert.deepEqual(await pauseResume(), [port])
   })
 })

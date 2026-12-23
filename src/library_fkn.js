@@ -336,7 +336,14 @@ addToLibrary({
     ANNOUNCE_AGAIN_MS: 30000,
     announceTimer: null,
 
-    // the udp fd healed on `port`, not the announced one: trackers and the DHT are told now, and again
+    /**
+     * The outage past which the same port is announced again. Each try that failed meanwhile put off a tracker's next
+     * one, up to an hour (announce_entry.cpp): with its port given back, a finished torrent was announced 12 minutes
+     * after an hour away and 43 after five. After a shorter one a tracker still lists the person.
+     */
+    ANNOUNCE_AFTER_MS: 600000,
+
+    // the udp fd came up on `port`, which trackers and the DHT were not told or have forgotten: they are told now, and again
     announce(port) {
       FKN.announced = port
       const tell = () => { Module._lt_session_set_external_port?.(port); FKN.scheduleTick() }
@@ -501,14 +508,14 @@ addToLibrary({
         if (!mine()) return
         const a = sock.address()
         st.localAddr = a.address; st.localPort = a.port; st.localFamily = a.family
-        if (!FKN.announced) FKN.announced = a.port
-        else if (a.port !== FKN.announced) FKN.announce(a.port)
+        const away = st.outageAt == null ? 0 : Date.now() - st.outageAt
+        if (a.port !== FKN.announced || away > FKN.ANNOUNCE_AFTER_MS) FKN.announce(a.port)
         st.dead = false
         // a healed socket starts its backoff over, so a later drop is not punished for this one
         st.reopenAttempts = 0
         if (st.outageAt != null) {
           // healed: the uTP peers rode the socket this one replaces
-          if (Date.now() - st.outageAt > FKN.REDIAL_AFTER_MS) Module._lt_session_cut_utp_peers?.()
+          if (away > FKN.REDIAL_AFTER_MS) Module._lt_session_cut_utp_peers?.()
           clearTimeout(FKN.redialTimer)
           FKN.redialTimer = setTimeout(() => { Module._lt_session_redial_cut_peers?.(); FKN.scheduleTick() }, FKN.REDIAL_WAIT_MS)
           FKN.scheduleTick()

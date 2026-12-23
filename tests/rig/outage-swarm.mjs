@@ -8,7 +8,7 @@
 // torrent. `noExport` takes lt_session_set_external_port away, as an engine without it.
 //
 // workerData: { role: 'seed', dir, torrent, uploadBps, relay, noExport }
-//   | { role: 'leech', dir, magnet, relay, noExport }
+//   | { role: 'leech', dir, magnet, relay, noExport, reserveListenPort }
 
 import { parentPort, workerData } from 'node:worker_threads'
 
@@ -26,6 +26,7 @@ const session = await createSession({
   dgram: host.dgram,
   storage: new NodeFSStorage(dir),
   enableDht: false,
+  reserveListenPort: workerData.reserveListenPort,
   ...(role === 'seed' ? { rateLimits: { upload: workerData.uploadBps } } : {}),
 })
 if (workerData.noExport) session.mod._lt_session_set_external_port = undefined
