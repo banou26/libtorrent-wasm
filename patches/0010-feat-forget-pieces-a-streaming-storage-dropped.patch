@@ -38,6 +38,19 @@ index 3aa75b7d4..21243792c 100644
  #ifndef TORRENT_DISABLE_PREDICTIVE_PIECES
  		// a predictive piece is a piece that we might
  		// not have yet, but still announced to peers, anticipating that
+diff --git a/src/piece_picker.cpp b/src/piece_picker.cpp
+index ffc6e6085..1da8504ac 100644
+--- a/src/piece_picker.cpp
++++ b/src/piece_picker.cpp
+@@ -1796,6 +1796,8 @@ namespace libtorrent {
+ 		m_num_filtered = 0;
+ 		m_have_filtered_pad_bytes += m_filtered_pad_bytes;
+ 		m_filtered_pad_bytes = 0;
++		// WASM patch, for forget_pieces: it calls this on a picker that already knows its pad bytes
++		m_have_pad_bytes = m_num_pad_bytes;
+ 		m_cursor = m_piece_map.end_index();
+ 		m_reverse_cursor = piece_index_t{0};
+ 		m_num_have = num_pieces();
 diff --git a/src/torrent.cpp b/src/torrent.cpp
 index 2af129d0a..5bda65a40 100644
 --- a/src/torrent.cpp

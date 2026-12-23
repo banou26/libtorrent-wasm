@@ -409,6 +409,25 @@ test('a hybrid torrent forgets a piece and takes it back against its merkle tree
   await intact()
 })
 
+for (const kind of ['hybrid', 'v2']) {
+  test(`a ${kind} seed that forgets pieces counts the content of the ones it kept, and no padding`, async (t) => {
+    const { session, handle, geometry, piece } = await pow2Setup(t, kind)
+    await waitFor('the torrent to seed', () => session.status(handle)?.state === TORRENT_STATE.seeding)
+    const { pieceLength, contentSize } = geometry
+    // a pad fills the last piece of a file, so what that piece holds of the content is less than a piece
+    const file = geometry.files.find((f) => f.path.endsWith('d-many-pieces.bin'))
+    const last = Math.ceil((file.offset + file.size) / pieceLength) - 1
+    const inLast = file.offset + file.size - last * pieceLength
+    assert.ok(last > piece && inLast < pieceLength, 'the last piece carries no padding')
+
+    assert.deepEqual(session.forgetPieces(handle, [piece, last]), { forgotten: 2, busy: 0 })
+    await waitFor('the torrent to read finished', () => session.status(handle)?.state === TORRENT_STATE.finished)
+    const { totalDone, totalWanted, totalWantedDone } = session.status(handle)
+    const kept = contentSize - pieceLength - inLast
+    assert.deepEqual({ totalDone, totalWanted, totalWantedDone }, { totalDone: kept, totalWanted: kept, totalWantedDone: kept })
+  })
+}
+
 // a v2-only torrent has no SHA-1 to fall back on, so there only the merkle check can pass the piece
 for (const kind of ['hybrid', 'v2']) {
   test(`a ${kind} seed forgets a piece and takes it back once wanted, through a hash picker built again`, async (t) => {
