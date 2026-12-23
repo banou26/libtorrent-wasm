@@ -32,6 +32,9 @@ test('forgotten pieces leave the bitfield and download again intact, and busy on
     dir: path.join(root, 'seeders'), dataDir: fixtureDir, torrentFile, count: 2, uploadKBps: 4 * 1024,
     // node --test runs files in parallel, and tests/rate-limits.test.mjs holds the default ports
     basePeerPort: 51600, baseRpcPort: 9300,
+    // transmission knows no lt_donthave: once every piece was here it takes us for a seed, and without pex it
+    // hangs up while forgotten pieces are still on their way. The next dial is a minute off
+    pex: true,
   })
   const rig = new Rig({ storageDir: path.join(root, 'download'), enableDht: false })
   t.after(async () => {

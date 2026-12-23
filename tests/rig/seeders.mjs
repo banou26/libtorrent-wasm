@@ -45,7 +45,7 @@ const installReaper = () => {
 
 // transmission 4.1 writes settings.json with snake_case keys; the 3.x hyphenated
 // names are silently ignored, which reads as "the setting had no effect".
-const settingsFor = ({ bindAddress, peerPort, rpcPort, downloadDir, uploadKBps, peerLimit }) => ({
+const settingsFor = ({ bindAddress, peerPort, rpcPort, downloadDir, uploadKBps, peerLimit, pex }) => ({
   bind_address_ipv4: bindAddress,
   bind_address_ipv6: '::',
   peer_port: peerPort,
@@ -60,7 +60,7 @@ const settingsFor = ({ bindAddress, peerPort, rpcPort, downloadDir, uploadKBps, 
   // The swarm is exactly the peers the harness names. Any discovery mechanism
   // left on can pull a real peer into a "local" measurement.
   dht_enabled: false,
-  pex_enabled: false,
+  pex_enabled: pex,
   lpd_enabled: false,
   port_forwarding_enabled: false,
   blocklist_enabled: false,
@@ -122,6 +122,9 @@ export class SeederFleet {
    * @param {number} [o.uploadKBps]  per-seeder upload cap in KB/s, 0 for unlimited
    * @param {number} [o.basePeerPort]
    * @param {number} [o.baseRpcPort]
+   * @param {boolean} [o.pex]        peer exchange, off by default. With it off, transmission closes a peer
+   *                                 within half a second of taking it for a seed; with it on, only after 30 s
+   *                                 without a block
    */
   /**
    * `stagger` spreads the daemons' choke timers.
@@ -138,7 +141,7 @@ export class SeederFleet {
    * matters: some peer is always about to unchoke. It stays deterministic
    * because the offsets are fixed, not random.
    */
-  constructor({ dir, dataDir, torrentFile, count = 8, uploadKBps = 10 * 1024, basePeerPort = 51500, baseRpcPort = 9200, peerLimit = 200, stagger = true, rechokeMs = 10_000 }) {
+  constructor({ dir, dataDir, torrentFile, count = 8, uploadKBps = 10 * 1024, basePeerPort = 51500, baseRpcPort = 9200, pex = false, peerLimit = 200, stagger = true, rechokeMs = 10_000 }) {
     this.dir = dir
     this.dataDir = dataDir
     this.torrentFile = torrentFile
@@ -146,6 +149,7 @@ export class SeederFleet {
     this.uploadKBps = uploadKBps
     this.basePeerPort = basePeerPort
     this.baseRpcPort = baseRpcPort
+    this.pex = pex
     this.peerLimit = peerLimit
     this.stagger = stagger
     this.rechokeMs = rechokeMs
@@ -206,6 +210,7 @@ export class SeederFleet {
           downloadDir: this.dataDir,
           uploadKBps: this.uploadKBps,
           peerLimit: this.peerLimit,
+          pex: this.pex,
         }), null, 2),
       )
 
