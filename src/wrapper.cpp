@@ -1053,7 +1053,10 @@ LT_API int lt_session_add_torrent_with_resume(
   lt::add_torrent_params atp = lt::read_resume_data(rd, ec);
   if (ec) return -2;
   if (save_path && *save_path) atp.save_path = save_path;
-  atp.flags |= lt::torrent_flags::no_verify_files;
+  // Through 0.3.37 the disk layer went by the names in the .torrent, so a file that libtorrent renames, as another has its
+  // name, is not where it is looked for now. Trusted, it would be shared as zeros.
+  if (atp.renamed_files.empty() || rd.dict_find_string_value("libtorrent-version") == lt::version_str)
+    atp.flags |= lt::torrent_flags::no_verify_files;
   auto const hid = id_for_hash(atp.info_hashes.get_best());
   lt::bdecode_node const kept = rd.dict_find_list(RESUME_WS_TRACKERS);
   for (int i = 0; kept && i < kept.list_size(); ++i) keep_ws_tracker(hid, kept.list_string_value_at(i));
