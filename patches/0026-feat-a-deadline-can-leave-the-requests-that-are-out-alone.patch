@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Banou <me@banou.dev>
+Date: Wed, 23 Dec 2026 22:00:00 +0900
+Subject: [PATCH] feat: a deadline can leave the requests that are out alone
+
+---
+diff --git a/include/libtorrent/torrent_handle.hpp b/include/libtorrent/torrent_handle.hpp
+index f809ab21a..25d4d8b9a 100644
+--- a/include/libtorrent/torrent_handle.hpp
++++ b/include/libtorrent/torrent_handle.hpp
+@@ -414,6 +414,12 @@ namespace aux {
+ 		// it's downloaded.
+ 		static constexpr deadline_flags_t alert_when_available = 0_bit;
+ 
++		// WASM patch: leaves the requests that are out alone. Without it the first
++		// deadline of a torrent that has none cancels every request for a piece
++		// without a deadline. That is right for a reader who jumped. One who goes on
++		// needs exactly those pieces next, and has them asked for a second time.
++		static constexpr deadline_flags_t keep_requests = 1_bit;
++
+ 		// This function sets or resets the deadline associated with a specific
+ 		// piece index (``index``). libtorrent will attempt to download this
+ 		// entire piece before the deadline expires. This is not necessarily
+diff --git a/src/torrent.cpp b/src/torrent.cpp
+index f39a54e43..f967b2e72 100644
+--- a/src/torrent.cpp
++++ b/src/torrent.cpp
+@@ -5450,7 +5450,7 @@ namespace {
+ 
+ 		// if this is the first time critical piece we add. in order to make it
+ 		// react quickly, cancel all the currently outstanding requests
+-		if (m_time_critical_pieces.empty())
++		if (m_time_critical_pieces.empty() && !(flags & torrent_handle::keep_requests))
+ 		{
+ 			// defer this by posting it to the end of the message queue.
+ 			// this gives the client a chance to specify multiple time-critical

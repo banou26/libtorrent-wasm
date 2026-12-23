@@ -58,14 +58,14 @@ export interface LtModule {
   _lt_torrent_private(handle: number): number
   _lt_torrent_ws_trackers(handle: number): number
 
-  _lt_torrent_set_sequential(handle: number, on: number): number
+  _lt_torrent_set_sequential(handle: number, on: number, from: number): number
   _lt_torrent_set_flags(handle: number, flags: number, mask: number): number
   _lt_torrent_add_channel_peer(handle: number, ipv4: number, port: number): number
   _lt_torrent_force_reannounce(handle: number): number
   _lt_torrent_queue_position(handle: number, where: number): number
   _lt_torrent_set_upload_limit(handle: number, bytesPerSecond: number): number
   _lt_torrent_set_download_limit(handle: number, bytesPerSecond: number): number
-  _lt_torrent_set_piece_deadline(handle: number, piece: number, deadlineMs: number): number
+  _lt_torrent_set_piece_deadline(handle: number, piece: number, deadlineMs: number, keep: number): number
   _lt_torrent_clear_piece_deadlines(handle: number): number
   _lt_torrent_reset_piece_deadline(handle: number, piece: number): number
   _lt_torrent_prioritize_pieces(handle: number, priosPtr: number, count: number): number

@@ -37,9 +37,11 @@ const header = await session.read(handle, fileIndex, 0, 256 * 1024)
 ```
 
 Call `setStreamWindow` again on every seek and as playback advances, on a real
-position change rather than on every read: each call empties the time-critical
-set, so the next deadline re-posts a cancel of every outstanding non-critical
-block request, and it copies a full piece-count vector across the boundary.
+position change rather than on every read: it copies a full piece-count vector
+across the boundary. A reader who goes on, from inside the window before or from
+right after it, keeps every request that is out. For one who jumped, the
+requests for pieces outside the new window are cancelled at every peer, or what
+is needed now would wait behind them.
 
 `read()` resolves once the covering pieces have landed and rejects after 60 s
 (`timeoutMs`) rather than waiting forever. Placing a deadline also raises the
@@ -65,8 +67,9 @@ This is the part that catches people. In libtorrent a piece priority is a
   points at for streaming.
 
 So `setStreamWindow` keeps the bulk of the claimed file at normal priority,
-where the sequential cursor walks it in index order, and promotes only a small
-window at the playhead with a staggered deadline ladder behind it. Widening
+where the sequential cursor walks it in index order from the first reader on,
+and promotes only a small window at the playhead with a staggered deadline
+ladder behind it. What is missing before the reader comes last. Widening
 `windowPieces` past a couple of dozen makes playback worse, not better.
 
 The other half of the surprise: under sequential mode only **0 versus not 0**
@@ -1241,3 +1244,5 @@ rerun `make apply-patches`; rejected hunks must be reconciled manually.
 | 0023 | A web seed is asked for every piece it has. Upstream's `875267382` leaves out the pieces whose requests, one for each file, come to more than a quarter of the piece, so those with files of about 1.3 KB and less. Where nobody else has them the download never ended: 7 of 70 torrents of archive.org with many small files have such pieces. One request still ends at upstream's 16 MiB. |
 | 0024 | An urgent block is asked of the peer that can send it soonest. Upstream counts what is on order at a peer for a thousandth of it, so one with seconds of blocks on order looked idle, and one at 16 KB/s as good as one at 1 MB/s. A peer that unchoked us less than 5 s ago is judged by what it has sent since, as the average rate takes seconds to warm up. And an urgent block goes out past a full queue, where upstream puts it in the queue and does not send it. |
 | 0025 | `torrent_flags::stay_connected`, here `TORRENT_FLAG.stayConnected`: the torrent keeps its peers when every piece it wants is here. Upstream closes its seeds in that moment, and tells the others that it only uploads, at which a seed hangs up by itself. A film watched through a window wants more a second later, and a remote over WebRTC then stays away for a minute. Taken from a finished torrent, the flag lets those peers go at once. |
+| 0026 | `torrent_handle::keep_requests`: a deadline leaves the requests that are out alone. Upstream cancels every request for a piece without a deadline when a torrent gets its first one, which is at each move of a stream window. Those blocks were the next ones needed, and no peer was asked for anything before it had answered the cancels. One that drops them unanswered, as WebTorrent does, was not asked again at all, so with no other peer the film stood still for good. |
+| 0027 | `piece_picker::set_sequential_start`: the walk in file order begins at a given piece, and comes back last to what is missing before it. Upstream begins at the file's first missing piece, so after a jump the gap behind the reader was filled first and nothing but the window ahead: 8 s after one, in a swarm of 60 peers and 10 MB/s, 38 pieces were here in a row, and now 269 (medians of 6, the four patches together). |

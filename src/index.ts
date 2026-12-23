@@ -605,7 +605,8 @@ export class Session {
   // a random start, so a session does not hand out the addresses the one before it did
   private nextStream = Math.floor(Math.random() * STREAM_ADDRESSES)
   private handles = new Set<number>()
-  private windows = new Set<number>()
+  // what each stream window covers, piece to deadline
+  private windows = new Map<number, ReadonlyMap<number, number>>()
 
   // `listeners` and `portOpen` are never stored: reachable() derives them from the shim on every
   // read, because they are the two fields that go stale on their own
@@ -961,7 +962,8 @@ export class Session {
     if (!this.hasPieces(handle, p0, p1)) {
       const deadlineMs = opts.deadlineMs === undefined ? 0 : opts.deadlineMs
       if (deadlineMs !== null) {
-        for (let p = p0; p <= p1; p++) this.mod._lt_torrent_set_piece_deadline(handle, p, deadlineMs)
+        const keep = Number(this.goesOn(handle, p0))
+        for (let p = p0; p <= p1; p++) this.mod._lt_torrent_set_piece_deadline(handle, p, deadlineMs, keep)
         this.retainDeadlines(handle, p0, p1)
       }
       this.mod._lt_torrent_post_status(handle)
@@ -989,10 +991,11 @@ export class Session {
    * small window, while the rest of the file stays at normal priority so the sequential cursor
    * walks it in index order.
    *
-   * Call it again on every seek and as playback advances. It is not free: each call empties the
-   * time-critical set, so the next deadline re-posts a cancel of every outstanding non-critical
-   * block request, and it copies a full piece-count vector across the boundary. Call it on a real
-   * position change, not on every read. Returns false if no claim could be resolved yet.
+   * Call it again on every seek and as playback advances. A reader who goes on, inside the window
+   * before or right after it, keeps every request that is out. One who jumped has those for pieces
+   * outside the new window cancelled at every peer. Each call copies a full piece-count vector across
+   * the boundary, so call it on a real position change, not on every read. Returns false if no claim
+   * could be resolved yet.
    */
   setStreamWindow(handle: number, claims: StreamClaim[], opts: StreamWindowOptions = {}): boolean {
     const layout = this.filesByHandle.get(handle)
@@ -1009,6 +1012,8 @@ export class Session {
     // piece -> deadline, keeping the most urgent where two readers overlap
     const ladder = new Map<number, number>()
 
+    let first = 0
+    let goesOn = true
     let resolved = 0
     for (const claim of claims) {
       const file = layout.files[claim.fileIndex]
@@ -1021,6 +1026,8 @@ export class Session {
       for (let p = p0; p <= p1; p++) if (!kept || kept[p]) prios[p] = claimedPriority
       const at = Math.min(Math.max(claim.offset, 0), Math.max(0, file.size - 1))
       const head = Math.min(Math.max(Math.floor((file.offset + at) / pieceLength), p0), p1)
+      if (resolved === 1) first = head
+      goesOn &&= this.goesOn(handle, head)
       for (let k = 0; k < windowPieces; k++) {
         const p = head + k
         if (p > p1) break
@@ -1042,15 +1049,23 @@ export class Session {
     // the ladder is the streaming half of this call, and a bulk transfer wants only the priorities:
     // see `deadlines` for what a deadline costs when nothing is waiting on a clock
     if (opts.deadlines !== false) {
-      for (const [piece, ms] of ladder) this.mod._lt_torrent_set_piece_deadline(handle, piece, ms)
-      this.windows.add(handle)
+      for (const [piece, ms] of ladder) this.mod._lt_torrent_set_piece_deadline(handle, piece, ms, Number(goesOn))
+      this.windows.set(handle, ladder)
     } else {
       this.windows.delete(handle)
     }
     // the clear above took the in-flight reads' deadlines with it
-    this.reissueReadDeadlines(handle)
-    if (opts.sequential !== false) this.setSequential(handle, true)
+    this.reissueReadDeadlines(handle, goesOn)
+    // in file order from the first reader on, and what is missing before comes last: a reader who
+    // jumped had the gap behind filled first, and nothing but the window ahead
+    if (opts.sequential !== false) this.mod._lt_torrent_set_sequential(handle, 1, first)
     return true
+  }
+
+  /** Whether a reader at `piece` goes on from the window planned last: inside it, or right after it. */
+  private goesOn(handle: number, piece: number): boolean {
+    const window = this.windows.get(handle)
+    return !!window && (window.has(piece) || window.has(piece - 1))
   }
 
   /**
@@ -1096,12 +1111,12 @@ export class Session {
     this.windows.delete(handle)
     this.mod._lt_torrent_clear_piece_deadlines(handle)
     this.prioritizePieces(handle, prios)
-    for (let p = p0; p <= p1; p++) this.mod._lt_torrent_set_piece_deadline(handle, p, (p - p0) * DEFAULT_DEADLINE_STEP_MS)
+    for (let p = p0; p <= p1; p++) this.mod._lt_torrent_set_piece_deadline(handle, p, (p - p0) * DEFAULT_DEADLINE_STEP_MS, 0)
     this.reissueReadDeadlines(handle)
   }
 
   setSequential(handle: number, on: boolean) {
-    this.mod._lt_torrent_set_sequential(handle, on ? 1 : 0)
+    this.mod._lt_torrent_set_sequential(handle, on ? 1 : 0, 0)
   }
 
   /**
@@ -1182,7 +1197,7 @@ export class Session {
   }
 
   setPieceDeadline(handle: number, piece: number, deadlineMs: number) {
-    this.mod._lt_torrent_set_piece_deadline(handle, piece, deadlineMs)
+    this.mod._lt_torrent_set_piece_deadline(handle, piece, deadlineMs, 0)
   }
 
   /** Drops EVERY deadline on the torrent and leaves those pieces at priority 1, not the default 4.
@@ -1384,10 +1399,10 @@ export class Session {
   }
 
   // a clear takes every deadline, including the ones reads that are still parked depend on
-  private reissueReadDeadlines(handle: number) {
+  private reissueReadDeadlines(handle: number, keep = false) {
     const refs = this.deadlineRefs.get(handle)
     if (!refs) return
-    for (const piece of refs.keys()) this.mod._lt_torrent_set_piece_deadline(handle, piece, 0)
+    for (const piece of refs.keys()) this.mod._lt_torrent_set_piece_deadline(handle, piece, 0, Number(keep))
   }
 
   /** Ask the engine to post a fresh status update (→ state_update record). */

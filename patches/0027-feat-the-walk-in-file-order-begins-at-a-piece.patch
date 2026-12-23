@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Banou <me@banou.dev>
+Date: Wed, 23 Dec 2026 22:00:00 +0900
+Subject: [PATCH] feat: the walk in file order begins at a piece
+
+---
+diff --git a/include/libtorrent/piece_picker.hpp b/include/libtorrent/piece_picker.hpp
+index e5b9f3954..3bc2b1c74 100644
+--- a/include/libtorrent/piece_picker.hpp
++++ b/include/libtorrent/piece_picker.hpp
+@@ -276,6 +276,11 @@ namespace libtorrent {
+ 		// one past the last piece we do not have.
+ 		piece_index_t reverse_cursor() const { return m_reverse_cursor; }
+ 
++		// WASM patch: where the walk in index order (``sequential``) begins. It goes
++		// on from here to the end, and only then to what is missing before it. A
++		// reader who jumped ahead needs what follows, not the gap left behind.
++		void set_sequential_start(piece_index_t const piece) { m_sequential_start = piece; }
++
+ 		// sets all pieces to dont-have
+ 		void resize(std::int64_t total_size, int piece_size);
+ 		int num_pieces() const { return int(m_piece_map.size()); }
+@@ -916,6 +921,9 @@ namespace libtorrent {
+ 		// all the subsequent pieces
+ 		piece_index_t m_reverse_cursor{0};
+ 
++		// see set_sequential_start()
++		piece_index_t m_sequential_start{0};
++
+ 		// the number of pieces we have (i.e. passed hash check).
+ 		// This includes pieces that we have filtered but still have
+ 		int m_num_have = 0;
+diff --git a/src/piece_picker.cpp b/src/piece_picker.cpp
+index 1da8504ac..ad576f34f 100644
+--- a/src/piece_picker.cpp
++++ b/src/piece_picker.cpp
+@@ -2199,7 +2199,10 @@ namespace {
+ 			}
+ 			else
+ 			{
+-				for (piece_index_t i = m_cursor; i < m_reverse_cursor; ++i)
++				piece_index_t const start = std::min(std::max(m_cursor, m_sequential_start), m_reverse_cursor);
++				std::pair<piece_index_t, piece_index_t> const ranges[] = {{start, m_reverse_cursor}, {m_cursor, start}};
++				for (auto const& range : ranges)
++				for (piece_index_t i = range.first; i < range.second; ++i)
+ 				{
+ 					if (!is_piece_free(i, pieces)) continue;
+ 					// we've already added high priority pieces

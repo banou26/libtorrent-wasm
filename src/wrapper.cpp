@@ -1200,10 +1200,15 @@ LT_API int lt_torrent_private(std::uint32_t id) {
 }
 
 // set_sequential_download() is ABI-v1-only; the modern path is set/unset_flags(sequential_download)
-LT_API int lt_torrent_set_sequential(std::uint32_t id, int on) {
-  return on_torrent(id, [on](lt::torrent_handle const& h) {
+// `from` is the piece the walk in file order begins at: it goes on to the end, and then to what is missing before.
+LT_API int lt_torrent_set_sequential(std::uint32_t id, int on, std::int32_t from) {
+  return on_torrent(id, [on, from](lt::torrent_handle const& h) {
     if (on) h.set_flags(lt::torrent_flags::sequential_download);
     else    h.unset_flags(lt::torrent_flags::sequential_download);
+    // posted, as the priorities written before it are: those make the picker
+    boost::asio::post(*g_session->ioc, [t = h.native_handle(), from] {
+      if (t && t->has_picker()) t->picker().set_sequential_start(lt::piece_index_t{from});
+    });
   });
 }
 
@@ -1283,11 +1288,14 @@ LT_API int lt_torrent_set_download_limit(std::uint32_t id, std::int32_t bytes_pe
   return on_torrent(id, [bytes_per_second](lt::torrent_handle const& h) { h.set_download_limit(bytes_per_second); });
 }
 
-LT_API int lt_torrent_set_piece_deadline(std::uint32_t id, std::int32_t piece, std::int32_t deadline_ms) {
+// `keep` leaves the requests that are out alone. Without it, the first deadline of a torrent that has none makes
+// libtorrent cancel every request for a piece without one, at every peer.
+LT_API int lt_torrent_set_piece_deadline(std::uint32_t id, std::int32_t piece, std::int32_t deadline_ms, int keep) {
   if (!g_session) return -1;
   auto* h = lookup_handle(id);
   if (!h || !h->is_valid()) return -1;
-  h->set_piece_deadline(lt::piece_index_t{piece}, deadline_ms);
+  h->set_piece_deadline(lt::piece_index_t{piece}, deadline_ms,
+                        keep ? lt::torrent_handle::keep_requests : lt::deadline_flags_t{});
   return 0;
 }
 

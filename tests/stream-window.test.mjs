@@ -54,7 +54,7 @@ const makeModule = () => {
     _lt_alerts_clear: () => { alertLen = 0 },
     _lt_torrent_post_status: (h) => log('post_status', h),
     _lt_torrent_set_sequential: (h, on) => log('set_sequential', h, on),
-    _lt_torrent_set_piece_deadline: (h, p, ms) => log('set_deadline', h, p, ms),
+    _lt_torrent_set_piece_deadline: (h, p, ms, keep) => log('set_deadline', h, p, ms, keep),
     _lt_torrent_clear_piece_deadlines: (h) => log('clear_deadlines', h),
     _lt_torrent_reset_piece_deadline: (h, p) => log('reset_deadline', h, p),
     _lt_torrent_prioritize_pieces: (h, ptr, n) => log('prioritize_pieces', h, HEAPU8.slice(ptr, ptr + n)),
@@ -218,6 +218,34 @@ test('the window follows the playhead', async () => {
     assert.equal(prios[39], PRIORITY.normal, 'what is behind the playhead stays at default, not below it')
     assert.equal(prios[40], PRIORITY.top)
     assert.equal(prios[43], PRIORITY.normal)
+  } finally { session.destroy() }
+})
+
+test('only a reader who jumps has the requests that are out cancelled', async () => {
+  const { mod, session, pieceLength } = await setup()
+  // what the deadlines since the last look were set with: 1 leaves the requests alone, 0 lets libtorrent cancel them
+  const kept = () => [...new Set(mod.calls.splice(0).filter((c) => c.name === 'set_deadline').map((c) => c.args[3]))]
+  const plan = (...pieces) => {
+    session.setStreamWindow(1, pieces.map((piece) => ({ fileIndex: 0, offset: piece * pieceLength })), { windowPieces: 4 })
+    return kept()
+  }
+  const read = async (piece) => {
+    await assert.rejects(session.read(1, 0, piece * pieceLength, 1, { timeoutMs: 20 }), /did not arrive/)
+    return kept()
+  }
+  try {
+    assert.deepEqual(plan(0), [0], 'the first window')
+    assert.deepEqual(plan(2), [1], 'two pieces on')
+    assert.deepEqual(plan(5), [1], 'the last piece of the window before')
+    assert.deepEqual(await read(7), [1], 'a read inside the window')
+    assert.deepEqual(await read(30), [0], 'a read somewhere else')
+    assert.deepEqual(plan(9), [1], 'right after the window before')
+    assert.deepEqual(plan(14), [0], 'one piece further than that')
+    assert.deepEqual(plan(13), [0], 'one piece back')
+    assert.deepEqual(plan(14, 30), [0], 'a second reader somewhere else')
+    assert.deepEqual(plan(15, 32), [1], 'both of them going on')
+    session.clearStreamWindow(1)
+    assert.deepEqual(plan(16, 33), [0], 'a window after there was none')
   } finally { session.destroy() }
 })
 
