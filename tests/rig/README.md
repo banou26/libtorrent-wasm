@@ -55,6 +55,7 @@ nix build --no-link --print-out-paths 'nixpkgs#transmission_4'
 | `seeders.mjs` | a fleet of real transmission daemons |
 | `bad-peer.mjs` | a peer that claims pieces and does not deliver them |
 | `scripted-peer.mjs` | a peer that dials the engine, seed or leech, records what it is sent, and can name peers to it (ut_pex), send it holepunch messages (ut_holepunch), and give or refuse the hashes of a v2 torrent; given a `socket` it speaks over that instead |
+| `utp-remote.mjs` | a peer that speaks uTP packet by packet, for a test that decides what arrives and in which order, and reads what the engine states back |
 | `v2-torrent.mjs` | a v2 or hybrid torrent of one file as its peers hold it: the metadata and the answers to requests for hashes |
 | `stream-pipe.mjs` | an in-memory byte stream with two ends, each the socket `Session.addPeerStream` takes; optional pacing and backpressure |
 | `stream-engine.mjs` | what the peer stream tests share: an engine on `offlineHost()` with its pump, a fixture, a seeder, one ordered teardown |
