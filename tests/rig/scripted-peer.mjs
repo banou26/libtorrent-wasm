@@ -1,7 +1,7 @@
 // A peer that dials the engine and speaks the wire protocol by hand, with the fast extension
 // (BEP 6) and, unless told not to, lt_donthave (BEP 54), so a test sees every message the engine
 // sends it. Given a `socket` (one end of a stream the engine holds the other end of) it speaks over
-// that instead. Given `metadata` it serves that too (BEP 9).
+// that instead. Given `metadata` it serves that too (BEP 9), and given `hashes` those of a v2 torrent (BEP 52).
 
 import crypto from 'node:crypto'
 import net from 'node:net'
@@ -11,6 +11,7 @@ import { PROTOCOL } from './peer-handshake.mjs'
 
 const MSG = {
   unchoke: 1, interested: 2, bitfield: 5, request: 6, piece: 7, haveAll: 14, haveNone: 15, reject: 16, extended: 20,
+  hashRequest: 21, hashes: 22, hashReject: 23,
 }
 // the ids this peer asks the engine to use for the lt_donthave, ut_pex, ut_holepunch and ut_metadata messages it sends
 const DONT_HAVE_ID = 7
@@ -58,6 +59,8 @@ export class ScriptedPeer {
   bitfield = null
   /** Requests the engine sent, as { piece, offset, length }. */
   requests = []
+  /** Requests for hashes the engine sent, as { base, index, count, proof }. */
+  hashRequests = []
   /** Rejects the engine sent for our requests. */
   rejects = []
   /** Pieces the engine withdrew through lt_donthave. */
@@ -76,14 +79,16 @@ export class ScriptedPeer {
   #listenPort
   #metadata
   #donthave
+  #hashes
 
   /**
    * `reqq` is how many requests this peer says it takes at once, and `listenPort` the port it says
    * it can be dialled on (both BEP 10), 0 to say nothing. `metadata` is the bencoded info dictionary:
    * with it the peer says it holds the metadata, and answers every request for a piece of it.
-   * `donthave: false` leaves lt_donthave out of its extension handshake.
+   * `donthave: false` leaves lt_donthave out of its extension handshake. `hashes(request)` returns the
+   * answer to a request for hashes, or null to refuse it. Without it such a request gets no answer.
    */
-  constructor({ infoHash, port, serve = null, socket = null, reqq = 0, listenPort = 0, metadata = null, donthave = true }) {
+  constructor({ infoHash, port, serve = null, socket = null, reqq = 0, listenPort = 0, metadata = null, donthave = true, hashes = null }) {
     // a v2-only torrent's handshake carries its hash cut to 20 bytes
     this.infoHash = Buffer.from(infoHash, 'hex').subarray(0, 20)
     this.port = port
@@ -93,6 +98,7 @@ export class ScriptedPeer {
     this.#listenPort = listenPort
     this.#metadata = metadata
     this.#donthave = donthave
+    this.#hashes = hashes
   }
 
   /**
@@ -220,6 +226,13 @@ export class ScriptedPeer {
       this.requests.push({ piece, offset, length })
       const data = this.#serve(piece, offset, length)
       if (data) this.send(piece, offset, data)
+    } else if (id === MSG.hashRequest && this.#hashes) {
+      // after the 32 bytes that name the file by its root
+      const [base, index, count, proof] = [32, 36, 40, 44].map((at) => payload.readUInt32BE(at))
+      const request = { base, index, count, proof }
+      this.hashRequests.push(request)
+      const hashes = this.#hashes(request)
+      this.#socket.write(hashes ? frame(MSG.hashes, Buffer.concat([payload, hashes])) : frame(MSG.hashReject, payload))
     }
   }
 }
