@@ -44,7 +44,8 @@ const withTorrent = async (t) => {
   const handle = rig.session.addMagnet(magnetFor(meta.infoHash, meta.name, []))
   assert.ok(handle >= 0 && handle < 0xFFFFFF00, `add failed, handle ${handle}`)
   rig.startPump([handle])
-  await waitFor('the torrent to be registered', () => rig.session.status(handle) != null)
+  // a peer that dials in before that is refused, see inbound-accept.test.mjs
+  await waitFor('the torrent to start', () => rig.session.status(handle)?.paused === false)
   return { rig, handle, meta, sockets }
 }
 

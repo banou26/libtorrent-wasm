@@ -75,22 +75,19 @@ test('an inbound peer reaches libtorrent through accept()', async (t) => {
   assert.match(endpoint, new RegExp(`:${LISTEN_PORT}$`), `listening on ${endpoint}, reserved ${LISTEN_PORT}`)
 
   /**
-   * The acceptor being up is NOT enough: wait until the torrent is registered.
+   * The acceptor being up is NOT enough: wait until libtorrent's queue has started the torrent.
    *
-   * Measured 2026-08-14. Dialling as soon as the listening alert lands (about +500ms) connects at
-   * the TCP level and is then dropped roughly 27ms later with zero bytes back and no
-   * incoming_connection_alert, because libtorrent has no torrent for that infohash yet and refuses
-   * the peer. Dialling at +1000ms handshakes normally.
-   *
-   * `status()` is the signal that separates them, and it is the ONLY one that does: `infohash()`
-   * reads straight off the handle and answers correctly in both cases, so it looks like a
-   * readiness check and is not one. A fixed sleep would work here and would rot into a flake on a
-   * slower machine.
+   * A torrent is paused from the add until then, and libtorrent closes a peer that dials in for a
+   * paused one: the connection opens, and is dropped with zero bytes back and no
+   * incoming_connection_alert. Neither `infohash()` nor a status that is there says it has started:
+   * in 40 adds the first status came after 301 to 346ms, and the first dial that was answered after
+   * 499 to 520ms (2026-12-23). A fixed sleep would work here and would rot into a flake on a slower
+   * machine.
    *
    * This costs nothing in production, where torrents outlive the gap by hours. It matters because
    * measuring inbound in the first second after an add reports a false negative.
    */
-  await waitFor('the torrent to be registered', () => rig.session.status(handle) != null)
+  await waitFor('the torrent to start', () => rig.session.status(handle)?.paused === false)
 
   // Nothing can have connected yet: no tracker, no DHT, no peers in the magnet.
   assert.equal(rig.session.status(handle)?.numPeers ?? 0, 0, 'a peer arrived before the dial')

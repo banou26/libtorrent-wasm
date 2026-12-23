@@ -63,7 +63,8 @@ test('an inbound peer is served even when the socket names its peer a turn late'
   assert.ok(LISTEN_PORT, 'no port was reserved, so there is nothing for a peer to dial')
   assert.match(endpoint, new RegExp(`:${LISTEN_PORT}$`), `listening on ${endpoint}, reserved ${LISTEN_PORT}`)
 
-  await waitFor('the torrent to be registered', () => rig.session.status(handle) != null)
+  // a peer that dials in before that is refused, see inbound-accept.test.mjs
+  await waitFor('the torrent to start', () => rig.session.status(handle)?.paused === false)
   assert.equal(rig.session.status(handle)?.numPeers ?? 0, 0, 'a peer arrived before the dial')
 
   const peerId = '-qB4650-latetest'.padEnd(20, '0').slice(0, 20)
