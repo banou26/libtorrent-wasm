@@ -378,6 +378,12 @@ export const TORRENT_FLAG = {
   disablePex: 1 << 21,
   noVerifyFiles: 1 << 22,
   defaultDontDownload: 1 << 23,
+  /**
+   * Keep the peers that only upload when every wanted piece is here, and let them keep us. Without it
+   * a torrent loses its seeds in that moment, though it may want more a second later, as one that is
+   * watched does. It is no part of the resume data, and a complete torrent closes such peers anyway.
+   */
+  stayConnected: 1 << 30,
 } as const
 
 /** Where a torrent sits in libtorrent's queue can be moved by one step or to either end. */

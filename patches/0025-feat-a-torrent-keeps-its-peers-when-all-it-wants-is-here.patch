@@ -1,0 +1,167 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Banou <me@banou.dev>
+Date: Wed, 23 Dec 2026 22:00:00 +0900
+Subject: [PATCH] feat: a torrent keeps its peers when all it wants is here
+
+---
+diff --git a/include/libtorrent/torrent.hpp b/include/libtorrent/torrent.hpp
+index 21243792c..7ad94a3a1 100644
+--- a/include/libtorrent/torrent.hpp
++++ b/include/libtorrent/torrent.hpp
+@@ -538,6 +538,13 @@ namespace libtorrent {
+ 		void set_state(torrent_status::state_t s);
+ 
+ 		aux::session_settings const& settings() const;
++
++		// whether peers with nothing to give or to take are closed, see torrent_flags::stay_connected
++		bool close_redundant() const
++		{
++			return (!m_stay_connected || is_seed())
++				&& settings().get_bool(settings_pack::close_redundant_connections);
++		}
+ 		aux::session_interface& session() { return m_ses; }
+ 
+ 		void set_sequential_download(bool sd);
+@@ -1723,6 +1730,9 @@ namespace libtorrent {
+ 		bool m_enable_lsd:1;
+ 
+ 		bool m_i2p:1;
++
++		// torrent_flags::stay_connected
++		bool m_stay_connected = false;
+ // ----
+ 
+ 		// the maximum number of uploads for this torrent
+diff --git a/include/libtorrent/torrent_flags.hpp b/include/libtorrent/torrent_flags.hpp
+index 90ee4205c..7cb743e14 100644
+--- a/include/libtorrent/torrent_flags.hpp
++++ b/include/libtorrent/torrent_flags.hpp
+@@ -305,6 +305,14 @@ namespace torrent_flags {
+ 	// URL.
+ 	constexpr torrent_flags_t i2p_torrent = 24_bit;
+ 
++	// WASM patch: the torrent keeps its seeds and other upload-only peers when every piece it wants
++	// is here, and does not tell them that it only uploads from then on, which makes them hang up
++	// too. For one that soon wants more: a film watched through a window, or the next episode.
++	// ``settings_pack::close_redundant_connections`` is the same for a whole session. A torrent that
++	// has every piece closes them all the same. Not saved in the resume data. Bit 30 leaves room for
++	// upstream's next ones, and fits an int of JavaScript.
++	constexpr torrent_flags_t stay_connected = 30_bit;
++
+ 	// all torrent flags combined. Can conveniently be used when creating masks
+ 	// for flags
+ 	constexpr torrent_flags_t all = torrent_flags_t::all();
+diff --git a/src/bt_peer_connection.cpp b/src/bt_peer_connection.cpp
+index 24372950a..5a0d18ed2 100644
+--- a/src/bt_peer_connection.cpp
++++ b/src/bt_peer_connection.cpp
+@@ -2141,7 +2141,7 @@ namespace {
+ 		// if we're finished and this peer is uploading only
+ 		// disconnect it
+ 		if (t->is_finished() && upload_only()
+-			&& m_settings.get_bool(settings_pack::close_redundant_connections)
++			&& t->close_redundant()
+ #ifndef TORRENT_DISABLE_SHARE_MODE
+ 			&& !t->share_mode()
+ #endif
+@@ -2247,8 +2247,8 @@ namespace {
+ 	{
+ 		INVARIANT_CHECK;
+ 
+-#if TORRENT_USE_ASSERTS && !defined TORRENT_DISABLE_SHARE_MODE
+ 		std::shared_ptr<torrent> t = associated_torrent().lock();
++#if TORRENT_USE_ASSERTS && !defined TORRENT_DISABLE_SHARE_MODE
+ 		TORRENT_ASSERT(!t->share_mode());
+ #endif
+ 
+@@ -2257,7 +2257,7 @@ namespace {
+ 		// if we send upload-only, the other end is very likely to disconnect
+ 		// us, at least if it's a seed. If we don't want to close redundant
+ 		// connections, don't sent upload-only
+-		if (!m_settings.get_bool(settings_pack::close_redundant_connections)) return;
++		if (enabled && !t->close_redundant()) return;
+ 
+ 		char msg[7] = {0, 0, 0, 3, msg_extended};
+ 		char* ptr = msg + 5;
+@@ -2514,6 +2514,7 @@ namespace {
+ 		// upload-only. If we do, we may be disconnected before we receive the
+ 		// metadata.
+ 		if (t->is_upload_only()
++			&& t->close_redundant()
+ #ifndef TORRENT_DISABLE_SHARE_MODE
+ 			&& !t->share_mode()
+ #endif
+diff --git a/src/peer_connection.cpp b/src/peer_connection.cpp
+index 63b8dfe69..cf40296fd 100644
+--- a/src/peer_connection.cpp
++++ b/src/peer_connection.cpp
+@@ -2339,10 +2339,8 @@ namespace libtorrent {
+ 
+ 		// we cannot disconnect in a constructor
+ 		TORRENT_ASSERT(m_in_constructor == false);
+-		if (!m_settings.get_bool(settings_pack::close_redundant_connections)) return false;
+-
+ 		std::shared_ptr<torrent> t = m_torrent.lock();
+-		if (!t) return false;
++		if (!t || !t->close_redundant()) return false;
+ 
+ 		// if we don't have the metadata yet, don't disconnect
+ 		// also, if the peer doesn't have metadata we shouldn't
+@@ -6766,7 +6764,7 @@ namespace libtorrent {
+ 			TORRENT_ASSERT(t->torrent_file().num_pieces() == int(m_have_piece.size()));
+ 
+ 		// in share mode we don't close redundant connections
+-		if (m_settings.get_bool(settings_pack::close_redundant_connections)
++		if (t->close_redundant()
+ #ifndef TORRENT_DISABLE_SHARE_MODE
+ 			&& !t->share_mode()
+ #endif
+diff --git a/src/torrent.cpp b/src/torrent.cpp
+index e24e6263f..f39a54e43 100644
+--- a/src/torrent.cpp
++++ b/src/torrent.cpp
+@@ -895,7 +895,7 @@ aux::vector<download_priority_t, piece_index_t> file_to_piece_prio(
+ 		// if we send upload-only, the other end is very likely to disconnect
+ 		// us, at least if it's a seed. If we don't want to close redundant
+ 		// connections, don't sent upload-only
+-		if (!settings().get_bool(settings_pack::close_redundant_connections)) return;
++		if (is_upload_only() && !close_redundant()) return;
+ 
+ 		// if we're super seeding, we don't want to make peers
+ 		// think that we only have a single piece and is upload
+@@ -951,6 +951,8 @@ aux::vector<download_priority_t, piece_index_t> file_to_piece_prio(
+ 			ret |= torrent_flags::disable_pex;
+ 		if (m_i2p)
+ 			ret |= torrent_flags::i2p_torrent;
++		if (m_stay_connected)
++			ret |= torrent_flags::stay_connected;
+ 		return ret;
+ 	}
+ 
+@@ -961,6 +963,17 @@ aux::vector<download_priority_t, piece_index_t> file_to_piece_prio(
+ 		{
+ 			m_i2p = bool(flags & torrent_flags::i2p_torrent);
+ 		}
++		if (mask & torrent_flags::stay_connected)
++		{
++			m_stay_connected = bool(flags & torrent_flags::stay_connected);
++			// the peers it kept go now, as they would have when it finished
++			if (!m_stay_connected && is_finished())
++			{
++				send_upload_only();
++				for (auto p : m_connections)
++					p->disconnect_if_redundant();
++			}
++		}
+ 		if ((mask & torrent_flags::seed_mode)
+ 			&& !(flags & torrent_flags::seed_mode))
+ 		{
+@@ -8742,7 +8755,7 @@ namespace {
+ 			m_completed_time = time(nullptr);
+ 
+ 		// disconnect all seeds
+-		if (settings().get_bool(settings_pack::close_redundant_connections))
++		if (close_redundant())
+ 		{
+ 			// TODO: 1 should disconnect all peers that have the pieces we have
+ 			// not just seeds. It would be pretty expensive to check all pieces

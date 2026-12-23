@@ -10,10 +10,11 @@ import { bdecode, bencode } from './make-torrent.mjs'
 import { PROTOCOL } from './peer-handshake.mjs'
 
 const MSG = {
-  unchoke: 1, interested: 2, bitfield: 5, request: 6, piece: 7, haveAll: 14, haveNone: 15, reject: 16, extended: 20,
+  unchoke: 1, interested: 2, bitfield: 5, request: 6, piece: 7, cancel: 8, haveAll: 14, haveNone: 15, reject: 16, extended: 20,
   hashRequest: 21, hashes: 22, hashReject: 23,
 }
-// the ids this peer asks the engine to use for the lt_donthave, ut_pex, ut_holepunch and ut_metadata messages it sends
+// the ids this peer asks the engine to use for the upload_only, lt_donthave, ut_pex, ut_holepunch and ut_metadata messages it sends
+const UPLOAD_ONLY_ID = 6
 const DONT_HAVE_ID = 7
 const PEX_ID = 8
 const HOLEPUNCH_ID = 9
@@ -59,12 +60,16 @@ export class ScriptedPeer {
   bitfield = null
   /** Requests the engine sent, as { piece, offset, length }. */
   requests = []
+  /** Requests the engine took back, as { piece, offset, length }. This peer answers none of them. */
+  cancels = []
   /** Requests for hashes the engine sent, as { base, index, count, proof }. */
   hashRequests = []
   /** Rejects the engine sent for our requests. */
   rejects = []
   /** Pieces the engine withdrew through lt_donthave. */
   dontHave = []
+  /** Whether the engine only uploads (BEP 21), as it said in its handshake and in each message after. */
+  uploadOnly = []
   /** The bencoded payload of every ut_pex message the engine sent. */
   pex = []
   /** Every ut_holepunch message the engine sent, as { type, endpoint } with an IPv4 `address:port`. */
@@ -134,7 +139,7 @@ export class ScriptedPeer {
           shookHands = true
           clearTimeout(late)
           socket.write(frame(MSG.extended, Buffer.concat([Buffer.from([0]), bencode({
-            m: { lt_donthave: this.#donthave ? DONT_HAVE_ID : undefined, ut_holepunch: HOLEPUNCH_ID, ut_pex: PEX_ID, ut_metadata: this.#metadata ? METADATA_ID : undefined },
+            m: { upload_only: UPLOAD_ONLY_ID, lt_donthave: this.#donthave ? DONT_HAVE_ID : undefined, ut_holepunch: HOLEPUNCH_ID, ut_pex: PEX_ID, ut_metadata: this.#metadata ? METADATA_ID : undefined },
             metadata_size: this.#metadata?.length,
             p: this.#listenPort || undefined,
             reqq: this.#reqq || undefined,
@@ -196,7 +201,8 @@ export class ScriptedPeer {
     else if (id === MSG.reject) {
       this.rejects.push({ piece: payload.readUInt32BE(0), offset: payload.readUInt32BE(4), length: payload.readUInt32BE(8) })
     } else if (id === MSG.extended && payload[0] === 0) {
-      const { m } = bdecode(payload.subarray(1))
+      const { m, upload_only: uploadOnly } = bdecode(payload.subarray(1))
+      this.uploadOnly.push(Boolean(uploadOnly))
       this.enginePexId = m?.ut_pex ?? null
       this.engineHolepunchId = m?.ut_holepunch ?? null
       this.#engineMetadataId = m?.ut_metadata ?? null
@@ -209,6 +215,8 @@ export class ScriptedPeer {
         bencode({ msg_type: 1, piece, total_size: this.#metadata.length }),
         this.#metadata.subarray(piece * METADATA_PIECE, (piece + 1) * METADATA_PIECE),
       ])))
+    } else if (id === MSG.extended && payload[0] === UPLOAD_ONLY_ID) {
+      this.uploadOnly.push(payload[1] === 1)
     } else if (id === MSG.extended && payload[0] === DONT_HAVE_ID) {
       this.dontHave.push(payload.readUInt32BE(1))
     } else if (id === MSG.extended && payload[0] === PEX_ID) {
@@ -226,6 +234,8 @@ export class ScriptedPeer {
       this.requests.push({ piece, offset, length })
       const data = this.#serve(piece, offset, length)
       if (data) this.send(piece, offset, data)
+    } else if (id === MSG.cancel) {
+      this.cancels.push({ piece: payload.readUInt32BE(0), offset: payload.readUInt32BE(4), length: payload.readUInt32BE(8) })
     } else if (id === MSG.hashRequest && this.#hashes) {
       // after the 32 bytes that name the file by its root
       const [base, index, count, proof] = [32, 36, 40, 44].map((at) => payload.readUInt32BE(at))
