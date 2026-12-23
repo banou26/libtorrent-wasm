@@ -143,7 +143,8 @@ struct wasm_disk_io final
                              std::shared_ptr<void> const&) override {
     storage_index_t const idx{static_cast<std::uint32_t>(m_storages.size())};
     storage_entry e;
-    e.fs        = &p.files;
+    // `files` has the names as the .torrent gives them, where two can be the same. `mapped_files` is null when nothing was renamed.
+    e.fs        = p.mapped_files ? p.mapped_files : &p.files;
     e.save_path = p.path;
     e.num_files = p.files.num_files();
     e.info_hash = p.info_hash;
