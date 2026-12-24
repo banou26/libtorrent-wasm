@@ -15,6 +15,8 @@ test('a peer has three seconds of blocks to send, and one while somebody reads',
   const fx = fixture(defer, 48 * MiB)
   const { session, running } = await startEngine(defer, fx.root)
   const handle = await running(session.addTorrentFile(fx.meta.torrent, '/dl'))
+  // the reader then comes to where nothing is on order yet: what they wait for stays with the peer that already has it on order
+  session.setSequential(handle, true)
   const [ours, theirs] = streamPipe()
   // counted here, as what the engine calls on order is also what it has set aside for the peer and not asked for yet
   const waiting = []
