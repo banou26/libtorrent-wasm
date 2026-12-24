@@ -16,10 +16,10 @@ index 45956c4cc..9340400e2 100644
 -				// recovering from inactive is posted immediately (0 delay)
 -				int const delay =
 -					is_inactive ? settings().get_int(settings_pack::auto_manage_startup) : 0;
-+				// WASM patch: debounced both ways, as before upstream's 51e2d70dc. With no delay for a
-+				// slow torrent that moves again, each short burst of one makes the queue stop another,
-+				// which loses its peers.
-+				int const delay = settings().get_int(settings_pack::auto_manage_startup);
++				// WASM patch: a slow torrent that moves again is debounced too, by a minute. With no delay,
++				// each short burst of one makes the queue stop another, which loses its peers.
++				int const delay =
++					is_inactive ? settings().get_int(settings_pack::auto_manage_startup) : 60;
  				m_inactivity_timer.expires_after(seconds(delay));
  				ADD_OUTSTANDING_ASYNC("torrent::on_inactivity_tick");
  				m_inactivity_timer.async_wait(

@@ -722,6 +722,10 @@ LT_API int lt_session_create() {
   // After this many seconds libtorrent takes an auto-managed torrent out of upload mode, in case the full disk that put
   // it there has room again. A storage error here pauses the torrent instead, so upload mode is only ever the caller's.
   sp.set_int(lt::settings_pack::optimistic_disk_retry, std::numeric_limits<int>::max());
+  // The queue runs three downloads and five shared torrents. One that is slow for this many seconds gives up its place to
+  // the next, and has to move for a minute to take it back (patch 0019). 20, not libtorrent's 60: a page's queue starts anew
+  // with each visit, and with three downloads nobody shares the fourth waited a minute every time.
+  sp.set_int(lt::settings_pack::auto_manage_startup, 20);
   sp.set_int(lt::settings_pack::unchoke_slots_limit, 32);
   // do not switch to peer_proportional: it rate-limits the TCP class (webseeds included), prefer_tcp leaves it uncapped
   sp.set_int(lt::settings_pack::mixed_mode_algorithm, lt::settings_pack::prefer_tcp);

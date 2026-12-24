@@ -1,5 +1,5 @@
-// libtorrent's queue runs three downloads (active_downloads), and those that were slow for a minute (auto_manage_startup)
-// beside them. One of those has to be fast for a minute before it takes a place again (patch 0019). The engine reads
+// libtorrent's queue runs three downloads (active_downloads), and those that were slow for 20 s (auto_manage_startup) beside
+// them. One of those has to be fast for a minute before it takes a place again (patch 0019). The engine reads
 // performance.now, so moved ahead, minutes pass at once.
 
 import assert from 'node:assert/strict'
@@ -51,4 +51,20 @@ test('a few seconds in which four slow downloads get data stop none of them', as
   }
   assert.deepEqual(downloads.map(({ handle }) => session.status(handle).paused), [false, false, false, false])
   assert.deepEqual(downloads.map(({ peer }) => peer.closed), [false, false, false, false])
+})
+
+test('three downloads nobody shares hold the next one back for 20 seconds, not for a minute', async (t) => {
+  const defer = teardown(t)
+  const { session, running } = await startEngine(defer, tempDir(defer))
+  const handles = [5, 6, 7, 8].map((seed) => session.addTorrentFile(fixture(defer, MiB, undefined, seed).meta.torrent, `/${seed}`))
+  await Promise.all(handles.slice(0, 3).map(running))
+  const paused = async (seconds) => {
+    for (let i = 0; i < seconds; i++) { ahead += 1_000; await sleep(50) }
+    // the pump asks only for those that ran
+    session.postStatus(handles[3])
+    await sleep(200)
+    return handles.map((handle) => session.status(handle).paused)
+  }
+  assert.deepEqual(await paused(12), [false, false, false, true])
+  assert.deepEqual(await paused(16), [false, false, false, false])
 })
