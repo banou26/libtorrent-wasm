@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Banou <me@banou.dev>
+Date: Sat, 26 Dec 2026 00:00:00 +0900
+Subject: [PATCH] fix: a limited rate goes out in steps, not in bursts
+
+---
+diff --git a/src/bandwidth_manager.cpp b/src/bandwidth_manager.cpp
+index d7a87ee70..71e5654f8 100644
+--- a/src/bandwidth_manager.cpp
++++ b/src/bandwidth_manager.cpp
+@@ -201,7 +201,11 @@ namespace aux {
+ 		for (auto i = m_queue.begin(); i != m_queue.end();)
+ 		{
+ 			int a = i->assign_bandwidth();
++			// WASM patch: a block's worth is handed out at once. A peer asks for as much as it
++			// has to send, up to seconds of the limit, and all of that waited until the
++			// last byte was granted, to go out in one burst
+ 			if (i->assigned == i->request_size
++				|| i->assigned >= 0x4000
+ 				|| (i->ttl <= 0 && i->assigned > 0))
+ 			{
+ 				a += i->request_size - i->assigned;
