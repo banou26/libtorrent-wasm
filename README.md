@@ -68,8 +68,9 @@ This is the part that catches people. In libtorrent a piece priority is a
 - Sequential mode's in-order walk **skips** top-priority pieces, on the
   assumption the priority pass already took them. Painting a whole file 7
   therefore removes it from the only in-order path there is.
-- Ordering comes from `set_piece_deadline`, which is the mechanism upstream
-  points at for streaming.
+- Ordering comes from `set_piece_deadline`: the pieces with a deadline are asked
+  for in that order, before anything else (patch 0032; upstream does so once a
+  second and fills every free slot in between as above).
 
 So `setStreamWindow` keeps the bulk of the claimed file at normal priority,
 where the sequential cursor walks it in index order from the first reader on,
@@ -1259,3 +1260,4 @@ rerun `make apply-patches`; rejected hunks must be reconciled manually.
 | 0029 | While the most urgent piece is overdue, a peer in slow start has no more blocks on order than it sends in `request_queue_time`, as after slow start. Upstream lets its queue grow by one with every block it sends, and an urgent block waits behind all of them. In the same swarm the picture came after 7 s, not 9, and with 60 peers and 10 MB/s after 3.8 s, not 5.7. |
 | 0030 | A peer over a `paced` stream has no more blocks on order than its path holds, which the engine learns from how long they take: its queue grows by half a block with each block until they wait somewhere on their way, and slowly from then on. Upstream asks a new peer for up to 500 blocks, 8 MB. Over a data channel hundreds of packets are then lost at once, after which Chromium and Firefox send at 50 to 100 kB/s for 5 to 80 s. 40 MB between two browsers took 19 to 26 s at 50 Mbit/s and 30 ms, now 8, and did not come within a minute at 100 Mbit/s and 80 ms, now 6 to 7 s. An urgent block does not go out past the full queue of such a peer: a reader's jump was a burst of its own. |
 | 0031 | A torrent that began before the DHT is asked for as soon as the DHT is there. Upstream passes it over until its next turn, up to 15 minutes later, and the DHT waits for its first nodes' names, which a page looks up through its relay: so no torrent a page opens with was asked for. Torrents that wait are asked for half a second apart, not 4 s. `network_back()` looks up again what failed without a network: names, which upstream refuses for 150 s, and the DHT's first nodes, which it looks up once. |
+| 0032 | A free slot of a peer is given the urgent pieces in the order of their deadlines, before anything else. Upstream goes by the deadlines once a second only. In between it finishes the pieces it began, wherever they are, and then takes the urgent ones in random order, which a peer over a data channel gets all of them in. From one peer with 650 kB/s the first piece of a film came as the twentieth, after 2.9 s, and what a reader needs after a jump behind what it had asked for before. |

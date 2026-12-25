@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Banou <me@banou.dev>
+Date: Sat, 26 Dec 2026 00:00:00 +0900
+Subject: [PATCH] fix: the pieces a reader waits for are asked for in the order it needs them
+
+---
+diff --git a/include/libtorrent/piece_picker.hpp b/include/libtorrent/piece_picker.hpp
+index 3bc2b1c74..ecade52f0 100644
+--- a/include/libtorrent/piece_picker.hpp
++++ b/include/libtorrent/piece_picker.hpp
+@@ -335,12 +335,16 @@ namespace libtorrent {
+ 		// used by web_peer_connection to request larger blocks at a time to
+ 		// mitigate limited pipelining and lack of keep-alive (i.e. higher
+ 		// overhead per request).
++		//
++		// WASM patch: ``urgent`` are the pieces a reader waits for, in the order it
++		// needs them. They are picked before anything else.
+ 		picker_flags_t pick_pieces(typed_bitfield<piece_index_t> const& pieces
+ 			, std::vector<piece_block>& interesting_blocks, int num_blocks
+ 			, int prefer_contiguous_blocks, torrent_peer* peer
+ 			, picker_options_t options, std::vector<piece_index_t> const& suggested_pieces
+ 			, int num_peers
+ 			, counters& pc
++			, std::vector<piece_index_t> const& urgent = {}
+ 			) const;
+ 
+ 		// picks blocks from each of the pieces in the piece_list
+diff --git a/include/libtorrent/torrent.hpp b/include/libtorrent/torrent.hpp
+index 8c6dee699..484dfbcf1 100644
+--- a/include/libtorrent/torrent.hpp
++++ b/include/libtorrent/torrent.hpp
+@@ -1340,6 +1340,17 @@ namespace libtorrent {
+ #endif
+ 		}
+ 
++		// WASM patch: the pieces with a deadline, the most urgent first
++		std::vector<piece_index_t> urgent_pieces() const
++		{
++			std::vector<piece_index_t> ret;
++#ifndef TORRENT_DISABLE_STREAMING
++			ret.reserve(m_time_critical_pieces.size());
++			for (auto const& p : m_time_critical_pieces) ret.push_back(p.piece);
++#endif
++			return ret;
++		}
++
+ 		// whether the most urgent piece is past its deadline
+ 		bool time_critical_overdue() const
+ 		{
+diff --git a/src/piece_picker.cpp b/src/piece_picker.cpp
+index ad576f34f..8047c8e9e 100644
+--- a/src/piece_picker.cpp
++++ b/src/piece_picker.cpp
+@@ -2023,6 +2023,7 @@ namespace {
+ 		, picker_options_t options, std::vector<piece_index_t> const& suggested_pieces
+ 		, int num_peers
+ 		, counters& pc
++		, std::vector<piece_index_t> const& urgent
+ 		) const
+ 	{
+ 		TORRENT_ASSERT(peer == nullptr || peer->in_use);
+@@ -2068,6 +2069,22 @@ namespace {
+ 		std::vector<piece_block> backup_blocks2;
+ 		std::vector<piece_index_t> ignored_pieces;
+ 
++		// WASM patch: the list of pieces has those of one priority in random order, and
++		// pieces begun elsewhere come before all of them. So the piece a reader waited
++		// for was asked of its only peer as the twentieth of forty.
++		for (piece_index_t const i : urgent)
++		{
++			if (!is_piece_free(i, pieces)) continue;
++
++			num_blocks = add_blocks(i, pieces
++				, interesting_blocks, backup_blocks
++				, backup_blocks2, num_blocks
++				, prefer_contiguous_blocks, peer, ignored_pieces
++				, options & ~prioritize_partials);
++			if (num_blocks <= 0) return ret;
++			ignored_pieces.push_back(i);
++		}
++
+ 		// When prefer_contiguous_blocks is set (usually set when downloading from
+ 		// fast peers) the partial pieces will not be prioritized, but actually
+ 		// ignored as long as possible. All blocks found in downloading
+@@ -2094,6 +2111,8 @@ namespace {
+ 				pc.inc_stats_counter(counters::piece_picker_partial_loops);
+ 
+ 				if (!is_piece_free(dp.index, pieces)) continue;
++				// already picked from, as an urgent one
++				if (contains(ignored_pieces, dp.index)) continue;
+ 
+ 				TORRENT_ASSERT(m_piece_map[dp.index].download_queue()
+ 					== piece_pos::piece_downloading);
+diff --git a/src/request_blocks.cpp b/src/request_blocks.cpp
+index d65ac2606..ced7a6b50 100644
+--- a/src/request_blocks.cpp
++++ b/src/request_blocks.cpp
+@@ -190,7 +190,7 @@ namespace libtorrent {
+ 		picker_flags_t const flags = p.pick_pieces(*bits, interesting_pieces
+ 			, num_requests, prefer_contiguous_blocks, c.peer_info_struct()
+ 			, c.picker_options(), suggested, t.num_peers()
+-			, ses.stats_counters());
++			, ses.stats_counters(), t.urgent_pieces());
+ 
+ #ifndef TORRENT_DISABLE_LOGGING
+ 		if (t.alerts().should_post<picker_log_alert>()

@@ -3,6 +3,7 @@
 // full was not sent the request at all before it had answered some of the others (patch 0024). A block that is late, at a slow
 // peer that a free slot gave it to between two looks or at one that never sends it, is asked of a second one (patch 0028).
 // And as it waits behind all that its peer was asked for before, slow start is short while a piece is overdue (patch 0029).
+// A free slot of a peer is given the urgent pieces in the order of their deadlines, before anything else (patch 0032).
 
 import assert from 'node:assert/strict'
 import path from 'node:path'
@@ -27,8 +28,8 @@ const setup = async (t, size, length) => {
   return {
     last: pieces - 1,
     /** A seed that sends `bytesPerSecond`, or nothing when that is 0. It never sends the first block of the piece `except`. */
-    join: async (bytesPerSecond, except) => {
-      const [ours, theirs] = streamPipe({}, { bytesPerSecond })
+    join: async (bytesPerSecond, except, paced = false) => {
+      const [ours, theirs] = streamPipe({ paced }, { bytesPerSecond })
       const peer = new ScriptedPeer({
         infoHash,
         socket: theirs,
@@ -40,6 +41,7 @@ const setup = async (t, size, length) => {
       return peer
     },
     hurry: (piece) => session.setPieceDeadline(handle, piece, 0),
+    read: (piece) => session.setStreamWindow(handle, [piece * pieceLength, size - 1].map((offset) => ({ fileIndex: 0, offset })), { windowPieces: 40, deadlineStepMs: 100 }),
     onOrder: async () => (await session.peers(handle)).reduce((blocks, peer) => blocks + peer.requestsInFlight, 0),
     held: (piece) => !!((session.bitfield(handle)?.pieces[piece >> 3] ?? 0) & (0x80 >> (piece & 7))),
   }
@@ -91,4 +93,22 @@ test('while a piece is overdue, a peer in slow start has a second of blocks on o
   for (const end = performance.now() + 2500; performance.now() < end; await sleep(100)) most = Math.max(most, await onOrder())
   // 12 blocks are a second of this peer, and by now its queue would have grown past 20
   assert.ok(most > 4 && most <= 15, `${most} blocks on order`)
+})
+
+/** The pieces a peer was asked for, each once, in the order it was first asked. */
+const order = (requests) => [...new Set(requests.map((request) => request.piece))]
+
+for (const paced of [false, true]) test(`${paced ? 'a paced' : 'a'} peer is asked for what a reader waits for in the order it needs it, before a piece begun elsewhere`, async (t) => {
+  const { join, last, read } = await setup(t, 16 * MiB, 64 * 1024)
+  read(0)
+  const peer = await join(400_000, undefined, paced)
+  await waitFor('its first requests', () => peer.requests.length >= 24)
+  assert.deepEqual(order(peer.requests).slice(0, 5), [0, last, 1, 2, 3])
+  // mid-piece, or nothing is begun
+  await waitFor('a piece that is asked for in part', () => peer.requests.length % 4 === 2, 5000)
+  const before = peer.requests.length
+  read(120)
+  await waitFor('requests after the jump', () => peer.requests.length >= before + 24)
+  const pieces = order(peer.requests.slice(before)).filter((piece) => piece !== last)
+  assert.deepEqual(pieces.slice(0, 5), [120, 121, 122, 123, 124])
 })

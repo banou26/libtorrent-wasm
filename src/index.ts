@@ -482,9 +482,9 @@ export interface StreamClaim {
 
 export interface StreamWindowOptions {
   /**
-   * How many pieces at the head of each claim are promoted to top priority and given a deadline.
-   * Default 12. Keep it small: a wide top-priority band is skipped by libtorrent's in-order
-   * cursor and served from a shuffled, availability-ordered list instead.
+   * How many pieces at the head of each claim are promoted to top priority and given a deadline,
+   * which is the order they are asked for in. Default 12. With `deadlines: false` they come in
+   * random order, so keep it small then.
    */
   windowPieces?: number
   /**
