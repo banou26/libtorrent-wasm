@@ -120,13 +120,15 @@ test('the control: the fake drops an ask on a handle nothing holds', async () =>
   assert.deepEqual(asks, files.map(() => SILENT))
 })
 
-test('a file still being opened when its torrent goes is free for the next one', async () => {
+test('a file still being opened when its torrent goes is free for the next one', async (t) => {
   await withRoot(lockingDir(), async () => {
     const storage = new OPFSStorage()
     await storage.onNewStorage(1, '/dl', files)
-    const cut = storage.write(1, 0, 0, bytesOf(0)).catch(() => {})
+    const cut = storage.write(1, 0, 0, bytesOf(0))
     await storage.onRemoveStorage(1)
-    await cut
+    const said = t.mock.method(console, 'error', () => {})
+    await assert.rejects(cut, { name: 'AbortError' })
+    assert.equal(said.mock.callCount(), 0, 'a torrent that went is no error to print')
     await storage.onNewStorage(2, '/dl', files)
     await storage.write(2, 0, 0, bytesOf(1))
     assert.deepEqual(await storage.read(2, 0, 0, 64), bytesOf(1))

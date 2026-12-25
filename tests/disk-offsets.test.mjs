@@ -11,7 +11,7 @@ import test from 'node:test'
 const here = dirname(fileURLToPath(import.meta.url))
 const source = readFileSync(join(here, '..', 'src', 'library_fkn.js'), 'utf8')
 
-const loadShim = (storage) => {
+const loadShim = (storage, print = () => {}) => {
   const heap = new Uint8Array(1 << 16)
   const completed = []
   const Module = {
@@ -25,7 +25,7 @@ const loadShim = (storage) => {
     source + '\nreturn null',
   )
   fn((obj) => { library = obj }, Module, heap, new Uint16Array(heap.buffer), new Uint32Array(heap.buffer),
-    { now: () => 0 }, { log() {}, warn() {}, error() {} })
+    { now: () => 0 }, { log() {}, warn() {}, error: print })
   const FKN = library.$FKN
   globalThis.FKN = FKN
   new Function('FKN', library.$FKN__postset)(FKN)
@@ -53,4 +53,16 @@ test('a read reaches the storage at its real offset, past 2 GiB and past 4 GiB',
   const { library } = loadShim({ read: (id, file, offset, len) => { seen.push(offset); return new Uint8Array(len) } })
   for (const offset of offsets) library.js_disk_read(1, 0, 0, 0, ...halves(offset), 16)
   assert.deepEqual(seen, offsets)
+})
+
+test('a read that ends because its torrent went prints nothing, and any other failure does', async () => {
+  const printed = []
+  let error
+  const { library, completed } = loadShim({ read: async () => { throw error } }, (...args) => printed.push(args.at(-1).message))
+  for (error of [new DOMException('storage 1 is gone', 'AbortError'), new Error('no room')]) {
+    library.js_disk_read(1, 0, 0, 0, ...halves(0), 16)
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+  assert.deepEqual(printed, ['no room'])
+  assert.equal(completed.filter((c) => c.err).length, 2, 'the engine heard of both')
 })

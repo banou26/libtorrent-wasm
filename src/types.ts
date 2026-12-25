@@ -182,6 +182,7 @@ export interface StorageBackend {
   onNewStorage(id: number, savePath: string, files: Array<{ path: string; size: number }>): void | Promise<void>
   onRemoveStorage(id: number): void | Promise<void>
 
+  /** One that ends because its torrent went rejects with an `AbortError`, and nothing is printed. So does a write. */
   read(id: number, fileIndex: number, offset: number, len: number): Uint8Array | Promise<Uint8Array>
   write(id: number, fileIndex: number, offset: number, bytes: Uint8Array): void | Promise<void>
 

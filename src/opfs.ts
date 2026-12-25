@@ -85,7 +85,7 @@ export class OPFSStorage implements StorageBackend {
     if (handleOrPromise instanceof Promise) {
       return handleOrPromise.then(doWrite).catch((e) => {
         // eslint-disable-next-line no-console
-        console.error('[opfs] openFile failed', { id, fileIndex, err: String(e) })
+        if (e?.name !== 'AbortError') console.error('[opfs] openFile failed', { id, fileIndex, err: String(e) })
         throw e
       })
     }
@@ -184,7 +184,7 @@ export class OPFSStorage implements StorageBackend {
     // a handle nobody closes keeps its file locked for as long as the worker lives, for the torrent's next storage too
     if (this.storages.get(id) !== e) {
       h.close()
-      throw new Error(`storage ${id} is gone`)
+      throw new DOMException(`storage ${id} is gone`, 'AbortError')
     }
     e.files.set(fileIndex, h)
     return h

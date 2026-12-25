@@ -1192,7 +1192,7 @@ addToLibrary({
       Module._lt_disk_complete_read(jobLo, jobHi, ptr, bytes.length, 0)
     }
     const onErr = (e) => {
-      console.error('[fkn] disk read error', e)
+      if (e?.name !== 'AbortError') console.error('[fkn] disk read error', e)
       Module._lt_disk_complete_read(jobLo, jobHi, 0, 0, e.errno || FKN.err.IO)
       FKN.scheduleTick()
     }
