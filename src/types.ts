@@ -136,6 +136,13 @@ export interface PeerStreamSocket {
    */
   backpressure?: boolean
   /**
+   * Set true by a socket that crosses a network as a data channel does, on SCTP. Once a burst of its
+   * packets is lost, such a sender goes on at 50 to 100 kB/s for seconds, so the engine asks for no
+   * more than the path holds, which it learns from how long the blocks take. Left unset, the peer is
+   * asked for as much as an ordinary one, which one that fetches the blocks itself needs.
+   */
+  paced?: boolean
+  /**
    * The unread bytes past which the engine destroys the stream, for a transport that cannot pause
    * its sender. `addPeerStream` sets it to 96 MiB when the socket does not: the 78 MiB of blocks
    * the engine may have asked one peer for, whatever request queue that peer advertises, and room

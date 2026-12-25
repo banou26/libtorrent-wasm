@@ -1,0 +1,170 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Banou <me@banou.dev>
+Date: Fri, 25 Dec 2026 00:00:00 +0900
+Subject: [PATCH] fix: a peer over a data channel is asked for what its path holds
+
+---
+diff --git a/include/libtorrent/peer_connection.hpp b/include/libtorrent/peer_connection.hpp
+index ecb66747b..5c9587131 100644
+--- a/include/libtorrent/peer_connection.hpp
++++ b/include/libtorrent/peer_connection.hpp
+@@ -166,6 +166,9 @@ namespace aux {
+ 		// asked for it
+ 		time_point due = (time_point::max)();
+ 
++		// WASM patch: when it was asked for
++		time_point asked{};
++
+ 		bool operator==(pending_block const& b) const
+ 		{
+ 			return b.block == block
+@@ -553,7 +556,17 @@ namespace aux {
+ 
+ 		// whether its queue grows with every block it sends, as nobody knows yet how
+ 		// fast it is
+-		bool in_slow_start() const { return m_slow_start; }
++		bool in_slow_start() const { return m_slow_start && !paced(); }
++
++		// WASM patch: whether this peer is asked for no more than its path holds, see
++		// pace_requests(). The wrapper dials such a peer in the lower half of the addresses it
++		// makes up, 100.64.0.0/11, where no other dial is answered. One that dialled us from
++		// there is ordinary
++		bool paced() const
++		{
++			address const& a = m_remote.address();
++			return is_outgoing() && a.is_v4() && (a.to_v4().to_uint() & 0xffe00000) == 0x64400000;
++		}
+ 
+ 		int desired_queue_size() const
+ 		{
+@@ -780,6 +793,7 @@ namespace aux {
+ 		bool validate_piece_request(peer_request const& p) const;
+ 
+ 		void update_desired_queue_size();
++		void pace_requests(time_point asked);
+ 
+ 		void set_send_barrier(int bytes)
+ 		{
+@@ -1103,6 +1117,15 @@ namespace aux {
+ 		// TODO: 2 rename this target queue size
+ 		std::uint16_t m_desired_queue_size = 4;
+ 
++		// WASM patch: how many blocks a paced peer may have on order, how many it had when its
++		// start was over, and what that goes by, in ms: the least a block ever took from the
++		// request on, and what the last ones took. See pace_requests()
++		float m_window = 4;
++		float m_path_window = 4;
++		float m_least_wait = (std::numeric_limits<float>::max)();
++		std::array<float, 8> m_waits{};
++		std::uint32_t m_blocks_timed = 0;
++
+ 		// if set to non-zero, this peer will always prefer
+ 		// to request entire n pieces, rather than blocks.
+ 		// where n is the value of this variable.
+diff --git a/src/peer_connection.cpp b/src/peer_connection.cpp
+index 5398481b0..acdce70ac 100644
+--- a/src/peer_connection.cpp
++++ b/src/peer_connection.cpp
+@@ -2947,6 +2947,8 @@ namespace libtorrent {
+ 		TORRENT_ASSERT_VAL(m_received_in_piece == p.length, m_received_in_piece);
+ 		m_received_in_piece = 0;
+ #endif
++		if (paced()) pace_requests(b->asked);
++
+ 		// if the block we got is already finished, then ignore it
+ 		if (picker.is_downloaded(block_finished))
+ 		{
+@@ -4065,16 +4067,17 @@ namespace libtorrent {
+ 			|| t->state() == torrent_status::downloading_metadata)
+ 			return;
+ 
+-		// a time critical block goes out past a full queue, as the loop below allows
+-		if ((int(m_download_queue.size()) >= m_desired_queue_size
+-				&& m_queued_time_critical == 0)
+-			|| t->upload_mode()) return;
++		// a time critical block goes out past a full queue, but not to a paced peer: the blocks
++		// a reader needs next would be the burst that pace_requests() is there to avoid
++		auto const has_room = [this] {
++			return int(m_download_queue.size()) < m_desired_queue_size
++				|| (m_queued_time_critical > 0 && !paced());
++		};
++		if (!has_room() || t->upload_mode()) return;
+ 
+ 		bool const empty_download_queue = m_download_queue.empty();
+ 
+-		while (!m_request_queue.empty()
+-			&& (int(m_download_queue.size()) < m_desired_queue_size
+-				|| m_queued_time_critical > 0))
++		while (!m_request_queue.empty() && has_room())
+ 		{
+ 			pending_block block = m_request_queue.front();
+ 
+@@ -4100,7 +4103,8 @@ namespace libtorrent {
+ 
+ 			TORRENT_ASSERT(validate_piece_request(t->to_req(block.block)));
+ 			block.send_buffer_offset = aux::numeric_cast<std::uint32_t>(m_send_buffer.size());
+-			block.due = aux::time_now() + time_to_send(std::int64_t(m_outstanding_bytes) + r.length);
++			block.asked = aux::time_now();
++			block.due = block.asked + time_to_send(std::int64_t(m_outstanding_bytes) + r.length);
+ 			m_download_queue.push_back(block);
+ 			m_outstanding_bytes += r.length;
+ #if TORRENT_USE_INVARIANT_CHECKS
+@@ -4818,6 +4822,36 @@ namespace libtorrent {
+ 		return int(m_max_out_request_queue);
+ 	}
+ 
++	// WASM patch: a paced peer sends over a data channel, on SCTP. When hundreds of its packets
++	// are lost at once it goes on at 50 to 100 kB/s, for 5 to 80 s (Chromium 156, Firefox 158),
++	// and slow start, which asks for 8 MB, does that on any line that is slower than the peer.
++	// So the window grows by half a block with each block, until blocks wait somewhere on their
++	// way. From then on it grows by an eighth of one while none wait, as the blocks of a growing
++	// window come in bursts and wait on a free line too, and by one a round trip while they do,
++	// which costs a few packets at a time. It does not shrink when they wait: beside a TCP
++	// download, or from a peer that takes as much from us, they always do, and one that gave way
++	// would get nothing.
++	void peer_connection::pace_requests(time_point const asked)
++	{
++		float const wait = float(total_microseconds(aux::time_now() - asked)) / 1000.f;
++		m_least_wait = std::min(m_least_wait, wait);
++		m_waits[m_blocks_timed++ % m_waits.size()] = wait;
++		// a queue that is short for another reason says nothing about the path
++		if (int(m_download_queue.size()) < int(m_window)) return;
++
++		// one block may be late for a reason of its own, not eight in a row
++		float const recent = *std::min_element(m_waits.begin(), m_waits.end());
++		bool const waiting = recent > m_least_wait + 8;
++		if (m_slow_start && waiting)
++		{
++			m_slow_start = false;
++			m_window = std::max(4.f, m_window * m_least_wait / recent);
++			m_path_window = m_window;
++		}
++		else m_window += std::max(1 / m_window, waiting ? 0.f : m_slow_start ? .5f : .125f);
++		update_desired_queue_size();
++	}
++
+ 	void peer_connection::update_desired_queue_size()
+ 	{
+ 		TORRENT_ASSERT(is_single_thread());
+@@ -4856,6 +4890,12 @@ namespace libtorrent {
+ 			m_desired_queue_size = aux::clamp_assign<std::uint16_t>(desired_queue_size);
+ 		}
+ 
++		// the rate is an average over seconds, so the window the start ended with stands until
++		// it has caught up
++		if (paced())
++			m_desired_queue_size = std::uint16_t(m_slow_start ? m_window
++				: std::min(m_window, std::max(m_path_window, float(m_desired_queue_size))));
++
+ 		if (m_desired_queue_size > m_max_out_request_queue)
+ 			m_desired_queue_size = m_max_out_request_queue;
+ 		if (m_desired_queue_size < min_request_queue)
+@@ -5112,7 +5152,7 @@ namespace libtorrent {
+ 		// we can't do this when we're choked, because we aren't sending any
+ 		// requests yet, so there hasn't been an opportunity to ramp up the
+ 		// connection yet.
+-		if (m_slow_start
++		if (in_slow_start()
+ 			&& !m_peer_choked
+ 			&& m_downloaded_last_second > 0
+ 			&& m_downloaded_last_second + 5000

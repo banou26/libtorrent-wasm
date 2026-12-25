@@ -176,6 +176,7 @@ about a second. `socket` has the shape of a host socket (`PeerStreamSocket`):
 | `write(chunk)` | One call carries up to about 512 KiB, so a transport with a message limit slices it. |
 | `destroy(error?)` | Called when libtorrent drops the peer, when the stream was never dialled, and when `maxRecvQueue` is passed. |
 | `backpressure` | Set it `true` and answer `false` from `write()` to hold the engine back until `drain`. Unset, every write is taken. |
+| `paced` | Set it `true` when the stream crosses a network on SCTP, as a data channel does: the engine then asks for no more than the path holds (patch 0030). Unset, the peer is asked for as much as an ordinary one. |
 | `maxRecvQueue` | Unread bytes past which the stream is destroyed. Leave it unset: it becomes 96 MiB, above the 78 MiB of blocks the engine may have asked one peer for. |
 
 What it promises:
@@ -185,7 +186,7 @@ What it promises:
   memory), resume data is written without it, peer exchange does not send it
   (patch 0011), and a holepunch message carries it only back to a peer that
   named it (patch 0013).
-- No address is given twice before all 4,194,304 have been used.
+- No address is given twice before 2,097,152 have been used.
 - The peer list shows the peer with `transport: 'webrtc'` and an `endpoint`
   that is not an address, and `reachable().inbound` never counts it.
 - A stream peer is one the engine dialled inside the range. An ordinary peer
@@ -635,7 +636,7 @@ once more, and each remote keeps its end of the old connection until its own sta
   `snapshot().unmade` counts it, nothing more is asked of the class until the next announce goes out, and that
   announce tries again.
 - **Queues are bounded in both directions**, and `write()` on a stream never throws. A stream sets `backpressure`
-  and no `maxRecvQueue`: how much may sit unread in the engine is `addPeerStream`'s own number.
+  and `paced`, and no `maxRecvQueue`: how much may sit unread in the engine is `addPeerStream`'s own number.
 - **It keeps looking.** A torrent that found nobody is announced again at the tracker's interval for as long as it
   runs, and `snapshot()` says what each tracker last answered, when a peer last connected and how many remotes
   stayed silent, so an interface can say "no peers yet, still searching" and take it back.
@@ -1251,3 +1252,4 @@ rerun `make apply-patches`; rejected hunks must be reconciled manually.
 | 0027 | `piece_picker::set_sequential_start`: the walk in file order begins at a given piece, and comes back last to what is missing before it. Upstream begins at the file's first missing piece, so after a jump the gap behind the reader was filled first and nothing but the window ahead: 8 s after one, in a swarm of 60 peers and 10 MB/s, 33 pieces were here in a row, and now 110. |
 | 0028 | An urgent block that would come after its deadline is asked of a second peer, if that one would send it in half the time and at least a second sooner. When a block would come is worked out from what its peer sends and has on order before it, and what the block is late by counts on top: a peer may send others and never this one, or have gone without a word. Upstream asks for a piece again only after as long as the urgent pieces before took, and asks no peer that is behind by 2 s: with 26 peers and 1 MB/s a film's picture then came after 14 s, and with this after 9. |
 | 0029 | While the most urgent piece is overdue, a peer in slow start has no more blocks on order than it sends in `request_queue_time`, as after slow start. Upstream lets its queue grow by one with every block it sends, and an urgent block waits behind all of them. In the same swarm the picture came after 7 s, not 9, and with 60 peers and 10 MB/s after 3.8 s, not 5.7. |
+| 0030 | A peer over a `paced` stream has no more blocks on order than its path holds, which the engine learns from how long they take: its queue grows by half a block with each block until they wait somewhere on their way, and slowly from then on. Upstream asks a new peer for up to 500 blocks, 8 MB. Over a data channel hundreds of packets are then lost at once, after which Chromium and Firefox send at 50 to 100 kB/s for 5 to 80 s. 40 MB between two browsers took 19 to 26 s at 50 Mbit/s and 30 ms, now 8, and did not come within a minute at 100 Mbit/s and 80 ms, now 6 to 7 s. An urgent block does not go out past the full queue of such a peer: a reader's jump was a burst of its own. |

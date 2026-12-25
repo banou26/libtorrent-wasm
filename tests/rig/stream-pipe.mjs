@@ -31,11 +31,13 @@ class StreamEnd extends EventEmitter {
   /**
    * `bytesPerSecond` paces what this end sends, 0 for no pacing. `backpressure` makes write()
    * answer false past 1 MiB queued and emit 'drain' at 256 KiB, the marks a data channel socket
-   * uses; without it write() takes everything, as a socket the shim does not hold back.
+   * uses; without it write() takes everything, as a socket the shim does not hold back. `paced` is
+   * what a data channel's socket says of itself.
    */
-  constructor({ backpressure = false, bytesPerSecond = 0 } = {}) {
+  constructor({ backpressure = false, bytesPerSecond = 0, paced = false } = {}) {
     super()
     if (backpressure) this.backpressure = true
+    if (paced) this.paced = true
     this.#bytesPerSecond = bytesPerSecond
   }
 

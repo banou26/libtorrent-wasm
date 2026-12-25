@@ -239,7 +239,7 @@ export const rtcLinks = ({ RTCPeerConnection, iceServers = [] }: RtcLinksOptions
           return false
         },
         close: () => end(),
-      })
+      }, true)
       link.onopen?.(stream)
     }
 

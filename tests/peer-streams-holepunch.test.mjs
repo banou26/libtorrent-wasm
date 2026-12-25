@@ -39,8 +39,8 @@ const startCounted = async (defer, { acceptedFrom } = {}) => {
 }
 
 /** A scripted peer on a stream, with the address the session made up for it. */
-const streamPeer = async ({ session, handle, infoHash }) => {
-  const [ours, theirs] = streamPipe()
+const streamPeer = async ({ session, handle, infoHash }, paced = false) => {
+  const [ours, theirs] = streamPipe({ paced })
   const peer = new ScriptedPeer({ infoHash, socket: theirs })
   const { address } = session.addPeerStream(handle, ours)
   await peer.connect()
@@ -96,13 +96,13 @@ const holepunchAfterNaming = async (host, peers) => {
 
 test('a stream peer is never asked for a holepunch rendezvous, at either end of 100.64.0.0/10', async (t) => {
   const defer = teardown(t)
-  // the session's first stream gets the last address of the range and its second the first
+  // the first stream gets the last address of the range, and the next one, which is paced, the first
   const random = Math.random
   Math.random = () => 1 - 2 ** -23
   defer(() => { Math.random = random })
   const engine = await startCounted(defer)
   Math.random = random
-  const peers = [await streamPeer(engine), await streamPeer(engine)]
+  const peers = [await streamPeer(engine), await streamPeer(engine, true)]
   assert.deepEqual(peers.map((p) => p.endpoint).sort(), INSIDE.map((address) => `${address}:6881`).sort(), 'the test no longer knows which address a stream gets')
 
   assert.deepEqual(await holepunchAfterNaming(engine.host, peers), [[], []])

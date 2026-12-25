@@ -556,6 +556,8 @@ export interface ReadOptions {
 // patch 0011 keeps it out of peer exchange, yet it is not in the class libtorrent never chokes.
 // wrapper.cpp, library_fkn.js and patch 0013 test the same range.
 const STREAM_ADDRESSES = 1 << 22
+// Patch 0030 tells a `paced` stream by its address: they get the lower half, 100.64.0.0/11, and the others the upper one.
+const STREAMS_OF_A_KIND = STREAM_ADDRESSES / 2
 const STREAM_PORT = 6881
 const STREAM_DIAL_TIMEOUT_MS = 10_000
 // max_out_request_queue (wrapper.cpp) is 5000 blocks of 16 KiB, 78 MiB, whatever reqq a peer names,
@@ -603,7 +605,7 @@ export class Session {
   // address -> the stream waiting for libtorrent to dial it
   private streams = new Map<string, { socket: PeerStreamSocket, timer: ReturnType<typeof setTimeout> }>()
   // a random start, so a session does not hand out the addresses the one before it did
-  private nextStream = Math.floor(Math.random() * STREAM_ADDRESSES)
+  private nextStream = Math.floor(Math.random() * STREAMS_OF_A_KIND)
   private handles = new Set<number>()
   // what each stream window covers, piece to deadline
   private windows = new Map<number, ReadonlyMap<number, number>>()
@@ -766,15 +768,15 @@ export class Session {
    * not hold `handle` (removed, or added so recently that no tick has run since). So hand a stream
    * over once it is open, for a torrent that is running.
    *
-   * No address is given twice before all 4,194,304 have been used, and none is ever handed to the
+   * No address is given twice before 2,097,152 have been used, and none is ever handed to the
    * host's `net` or `dgram`, written to resume data, or sent in peer exchange. A holepunch message
    * carries one only back to a peer that named it. The peer list shows such a peer as `webrtc`
    * ({@link PeerInfo.transport}); the text of an alert about it still carries the address
    * ({@link Alert.message}).
    */
   addPeerStream(handle: number, socket: PeerStreamSocket): { address: string, port: number } {
-    const index = this.nextStream
-    this.nextStream = (index + 1) % STREAM_ADDRESSES
+    const index = this.nextStream + (socket.paced ? 0 : STREAMS_OF_A_KIND)
+    this.nextStream = (this.nextStream + 1) % STREAMS_OF_A_KIND
     const address = `100.${64 + (index >> 16)}.${(index >> 8) & 0xff}.${index & 0xff}`
     socket.maxRecvQueue ??= STREAM_MAX_RECV_QUEUE
     this.streams.set(address, {

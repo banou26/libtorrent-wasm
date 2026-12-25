@@ -26,6 +26,7 @@ test('an offer, its answer and the accept open a stream at both ends, and bytes 
   assert.equal(Buffer.compare(atB.bytes, fromA), 0)
   assert.equal(Buffer.compare(atA.bytes, fromB), 0)
   assert.equal(a.socket.backpressure, true)
+  assert.equal(a.socket.paced, true)
   assert.equal('maxRecvQueue' in a.socket, false, 'how much may sit unread is the engine’s number, not the stream’s')
 })
 

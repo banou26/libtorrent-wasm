@@ -212,7 +212,7 @@ export const pageLinks = (port: PortLike): Links => {
           post({ t: 'close', id })
           finish(id, true)
         },
-      })
+      }, true)
       entry.link.onopen?.(entry.stream)
     } else if (message.t === 'data') {
       post({ t: 'ack', id, bytes: message.bytes.byteLength })

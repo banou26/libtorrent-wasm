@@ -78,6 +78,7 @@ test('an offer, its answer and the accept cross the port, both ends open, and by
   assert.equal(Class.stats.maxMessage, 16 * KIB)
   assert.equal(sender.worker.maxData, 16 * KIB, 'a write crosses the port in 16 KiB slices')
   assert.equal(a.socket.backpressure, true)
+  assert.equal(a.socket.paced, true)
   assert.equal('maxRecvQueue' in a.socket, false)
 })
 

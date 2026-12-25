@@ -6,24 +6,28 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 
+import { countingHost } from './rig/counting-host.mjs'
+import { waitFor } from './rig/peer-handshake.mjs'
 import { ScriptedPeer } from './rig/scripted-peer.mjs'
-import { MiB, fixture, startEngine, teardown } from './rig/stream-engine.mjs'
-import { streamPipe } from './rig/stream-pipe.mjs'
+import { MiB, dialTcp, fixture, listen, startEngine, teardown } from './rig/stream-engine.mjs'
 
 test('a peer has three seconds of blocks to send, and one while somebody reads', async (t) => {
   const defer = teardown(t)
   const fx = fixture(defer, 48 * MiB)
-  const { session, running } = await startEngine(defer, fx.root)
+  // an ordinary peer: one over a data channel has less on order, see paced-peers.test.mjs
+  const ADDRESS = '203.0.113.7'
+  const { session, running } = await startEngine(defer, fx.root, { host: countingHost({ routes: { [ADDRESS]: '127.0.0.1' } }) })
   const handle = await running(session.addTorrentFile(fx.meta.torrent, '/dl'))
   // the reader then comes to where nothing is on order yet: what they wait for stays with the peer that already has it on order
   session.setSequential(handle, true)
-  const [ours, theirs] = streamPipe()
   // counted here, as what the engine calls on order is also what it has set aside for the peer and not asked for yet
   const waiting = []
-  const seed = new ScriptedPeer({ infoHash: fx.meta.infoHash, socket: theirs, serve: (...block) => { waiting.push(block); return null } })
-  const open = seed.connect()
-  session.addPeerStream(handle, ours)
-  await open
+  let seed
+  dialTcp(session, handle, ADDRESS, await listen(defer, (socket) => {
+    seed = new ScriptedPeer({ infoHash: fx.meta.infoHash, socket, serve: (...block) => { waiting.push(block); return null } })
+    void seed.connect()
+  }))
+  await waitFor('the peer to be dialled', () => seed)
   const PER_SECOND = 40
   const pace = setInterval(() => {
     const [piece, offset, length] = waiting.shift() ?? []

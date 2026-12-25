@@ -25,6 +25,7 @@ const CUT_SHORT_MS = 5000
  */
 export type PeerStream = {
   readonly backpressure: true
+  readonly paced: boolean
   write(bytes: Uint8Array): boolean
   destroy(): void
   on(event: 'data', listener: (bytes: Uint8Array) => void): PeerStream
@@ -40,7 +41,10 @@ export type StreamSink = {
 
 type Listener = (argument?: any) => void
 
-/** A `PeerStream` over any transport that can take bytes and be closed. The transport calls `push`, `drained` and `end`. */
+/**
+ * A `PeerStream` over any transport that can take bytes and be closed. The transport calls `push`, `drained` and `end`.
+ * One over a data channel is `paced` (see `PeerStreamSocket`).
+ */
 export class Stream implements PeerStream {
   readonly backpressure = true
   private listeners = new Map<string, Listener[]>()
@@ -51,7 +55,7 @@ export class Stream implements PeerStream {
   private readonly openedAt = Date.now()
   private destroyedAfter: number | null = null
 
-  constructor(private readonly sink: StreamSink) {}
+  constructor(private readonly sink: StreamSink, readonly paced = false) {}
 
   on(event: string, listener: Listener): this {
     const listeners = this.listeners.get(event)
