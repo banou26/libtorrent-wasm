@@ -11,7 +11,7 @@ import { trackerUrl } from './trackers'
  */
 export type SwarmSession =
   Pick<Session, 'addPeerStream' | 'torrents' | 'infohash' | 'status' | 'isPrivate' | 'webSocketTrackers' | 'hasStreamWindow'>
-  & Partial<Pick<Session, 'peers'>>
+  & Partial<Pick<Session, 'peers' | 'hangUps'>>
 
 /** What the swarm reads about one torrent, each time it decides something. */
 type View = {
@@ -33,6 +33,7 @@ type View = {
   left: number
   /** Somebody is reading it: it is served before the others. */
   watched: boolean
+  hangUps: number
 }
 
 // torrent_status::state_t, the engine's TORRENT_STATE.checkingFiles and checkingResumeData
@@ -59,6 +60,7 @@ const viewOf = (session: SwarmSession, handle: number): View | null => {
     // not `totalDone`, which also counts a file that is held and skipped
     left: status.totalWanted - status.totalWantedDone,
     watched: session.hasStreamWindow(handle),
+    hangUps: session.hangUps?.(handle) ?? 0,
   }
 }
 
@@ -617,7 +619,9 @@ export const webtorrentPeers = (session: SwarmSession, options: WebtorrentPeersO
     const view = viewOf(session, handle)
     let t = torrents.get(handle)
     if (!view) memories.delete(handle)
-    if (!view?.running) {
+    // A pause or a check that was over between two looks closed every channel all the same, and each remote leaves this id
+    // alone for a minute now. It starts again at the next look, when the status is from after it.
+    if (!view?.running || (t && t.view.hangUps !== view.hangUps)) {
       if (t) stop(t)
       return
     }

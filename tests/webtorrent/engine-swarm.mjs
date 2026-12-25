@@ -49,6 +49,7 @@ export const seenThrough = (session, handed, { cut = false, mute = false, checks
     webSocketTrackers: (handle) => session.webSocketTrackers(handle),
     hasStreamWindow: (handle) => session.hasStreamWindow(handle),
     peers: (handle) => session.peers(handle),
+    hangUps: (handle) => session.hangUps(handle),
     addPeerStream: (handle, socket) => {
       handed.push(handle)
       if (cut) throw new Error('this session takes no stream')

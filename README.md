@@ -595,12 +595,13 @@ once more, and each remote keeps its end of the old connection until its own sta
   are closed. One that is checking is not started, and one that starts checking while it runs makes and takes
   no new connection and keeps what it has, except what a magnet whose metadata says private had at the passed
   trackers ([the direct mode](#the-direct-mode)): the engine checks for a moment when a magnet's metadata
-  arrives, with its peers kept, and closes them itself for a recheck.
+  arrives, with its peers kept. It closes them for a recheck, and the torrent starts again after that one.
 - **A download that runs again has its peers back at once.** It runs under a new tracker id, since each remote
   leaves the id whose channel closed alone for 60 s, and leaves alone only the remotes that stayed silent, so a
   pause and a resume cost no wait for the tracker's next interval. A download that leaves upload mode with its
   metadata in starts again the same way: libtorrent drops every seed of a torrent in upload mode once the
-  metadata is in, and dials its own peers again when the mode ends.
+  metadata is in, and dials its own peers again when the mode ends. A pause that was over before the swarm looked
+  and a recheck show in `hangUps`: before that counted, the only friend was back after 65 s.
 - **A download that loses a channel asks again once its remote will answer.** Each end leaves the other's id
   alone for 60 s after a channel closes, and the next announce can come anywhere in that minute, its offers
   unanswered. So when an open channel closes, its remote not one left alone for its silence (below), its torrent
@@ -710,6 +711,7 @@ them once a second, and at once when `refresh()` is called:
 | `hasStreamWindow(handle)` | a torrent somebody is reading is served before the others. A window planned with `deadlines: false`, a save, is not that |
 | `addPeerStream(handle, socket)` | hands libtorrent an open stream as a peer. When libtorrent gives a peer up it destroys the stream: one it had read and that never delivered a byte counts its remote as silent |
 | `peers(handle)` | only with `relay: true`: the torrent's ordinary peers, by `endpoint`. Asked every 10 s for each running torrent, and when a channel opens |
+| `hangUps(handle)` | how often a pause or a recheck closed all of the torrent's connections. Once it has grown the torrent starts again under a new id, seen paused or not |
 
 The swarm asks for no status and pumps no alert: both stay with the session's owner (`postStatus`,
 `popAlerts`), and what the swarm sees is what was pumped last. `refresh()` right after a pump, or after a

@@ -113,9 +113,10 @@ const cutOff = async (t, RTCPeerConnection) => {
  * `b` downloads what `a` seeds, is paused once its channel is open and its metadata in (as ripple parks a
  * download page's torrent), and is resumed. With `cut`, `a` takes no stream, so each end sees the other silent.
  * With `mute`, `b` is paused as its first channel opens, before a byte from `a` arrived (`a` sends none on it).
+ * With `unseen`, it is resumed in the same moment, before the swarm looks.
  * Null without the reference tracker.
  */
-const pausedAndResumed = async (t, RTCPeerConnection, { cut = false, mute = false } = {}) => {
+const pausedAndResumed = async (t, RTCPeerConnection, { cut = false, mute = false, unseen = false } = {}) => {
   const defer = teardown(t)
   const reference = await referenceTracker(t)
   if (!reference) return null
@@ -135,9 +136,14 @@ const pausedAndResumed = async (t, RTCPeerConnection, { cut = false, mute = fals
   })
   else await waitFor('a channel and the metadata', () => b.of(handle)?.open === 1 && b.session.status(handle)?.hasMetadata)
   b.session.pauseTorrent(handle)
-  await waitFor('the swarm to stop it', () => !b.of(handle))
-  b.session.resumeTorrent(handle)
-  await waitFor('the swarm to run it again', () => b.of(handle))
+  if (unseen) {
+    b.session.resumeTorrent(handle)
+    await waitFor('the pause to close the channel', () => !b.of(handle)?.open)
+  } else {
+    await waitFor('the swarm to stop it', () => !b.of(handle))
+    b.session.resumeTorrent(handle)
+    await waitFor('the swarm to run it again', () => b.of(handle))
+  }
   return { a, b, there, handle }
 }
 
@@ -209,6 +215,32 @@ test('with a session that takes no stream the same download never starts: the st
 
 test('a download paused once its channel is open and resumed has its seed back at once, and finishes', async (t) => {
   await backAtOnce(t, fakeRtc())
+})
+
+test('a download paused and resumed in the same moment has its seed back at once, and finishes', async (t) => {
+  await backAtOnce(t, fakeRtc(), { unseen: true })
+})
+
+test('a download outside the queue whose files are checked again has its seed back at once, and finishes', async (t) => {
+  const defer = teardown(t)
+  const reference = await referenceTracker(t)
+  if (!reference) return t.skip('bittorrent-tracker is not installed')
+  Routed = routedWebSocket(reference.url)
+  const there = fixture(defer, 4 * MiB)
+  const a = await side(defer, path.join(there.root, 'a'), fakeRtc())
+  const b = await side(defer, path.join(there.root, 'b'), fakeRtc())
+  await seed(a, there, 'there')
+  b.session.setRateLimits({ download: 64 * 1024 })
+  const handle = await b.running(b.session.addMagnet(magnetOf(there), '/there'))
+  await waitFor('a channel, and bytes over it', () => b.of(handle)?.open === 1 && b.session.status(handle)?.totalDone > 0)
+  b.session.forceRecheck(handle)
+  // as ripple does for what somebody watches: the queue pauses a torrent for a moment after its check, which the swarm sees
+  b.session.setFlags(handle, 0, TORRENT_FLAG.autoManaged)
+  await waitFor('the check to close the channel', () => !b.of(handle)?.open)
+  await waitFor('a channel again', () => b.of(handle)?.open === 1, 10_000)
+  b.session.setRateLimits({ download: 0 })
+  await finished(b, handle, 20_000)
+  assert.equal(savedSha256(b, handle), there.sha256)
 })
 
 // libtorrent ends a paused torrent's streams itself: one that opened a moment before says nothing about its remote.

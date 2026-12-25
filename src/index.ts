@@ -607,6 +607,8 @@ export class Session {
   // a random start, so a session does not hand out the addresses the one before it did
   private nextStream = Math.floor(Math.random() * STREAMS_OF_A_KIND)
   private handles = new Set<number>()
+  // how often a pause or a check closed each torrent's connections
+  private hungUp = new Map<number, number>()
   // what each stream window covers, piece to deadline
   private windows = new Map<number, ReadonlyMap<number, number>>()
 
@@ -715,10 +717,20 @@ export class Session {
     this.statusByHandle.delete(handle)
     this.priosByHandle.delete(handle)
     this.deadlineRefs.delete(handle)
+    this.hungUp.delete(handle)
     return removed
   }
 
-  pauseTorrent(handle: number) { this.mod._lt_torrent_pause(handle) }
+  /**
+   * How often a pause or a check closed all connections of the torrent. Either can be over before anybody looks at the
+   * status again. libtorrent dials its own peers after it, and what hands peers to {@link addPeerStream} finds them again
+   * once this has grown.
+   */
+  hangUps(handle: number): number { return this.hungUp.get(handle) ?? 0 }
+
+  private hangUp(handle: number) { if (this.handles.has(handle)) this.hungUp.set(handle, this.hangUps(handle) + 1) }
+
+  pauseTorrent(handle: number) { this.hangUp(handle); this.mod._lt_torrent_pause(handle) }
   resumeTorrent(handle: number) { this.mod._lt_torrent_resume(handle) }
 
   // The torrent forgets what it has first, so any saved resume blob for it is stale.
@@ -730,7 +742,7 @@ export class Session {
    * checkingFiles and `progress` tracking the check rather than the download. A paused or
    * errored torrent cannot be scheduled for a check, so this clears both.
    */
-  forceRecheck(handle: number) { this.mod._lt_torrent_force_recheck(handle) }
+  forceRecheck(handle: number) { this.hangUp(handle); this.mod._lt_torrent_force_recheck(handle) }
 
   /**
    * The torrent's resume data, for {@link addTorrentWithResume}. Answered from the add that returned

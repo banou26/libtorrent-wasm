@@ -936,6 +936,24 @@ test('a torrent that runs again after a pause answers at once the remotes whose 
   for (const remote of remotes) assert.equal(await remote.connect(1), true)
 })
 
+// 65 s without its only friend, as each end left the other's id alone (a film's page reloaded beside another tab, 2026-12-26)
+test('a torrent whose pause was over before the swarm looked starts again under a new id, and answers its remote at once', async t => {
+  const r = rig(t)
+  await r.start(1)
+  const remote = new Remote(r)
+  assert.equal(await remote.connect(1), true)
+  remote.sockets[0].write(Buffer.of(19))
+  await settle()
+  r.session.streams[0].socket.destroy()
+  r.session.set(1, { hangUps: 1 })
+  await settle()
+  await advance(t, 2 * SECOND)
+  const announces = r.tracker.announces(hashOf(1))
+  assert.deepEqual(announces.map(message => message.event), ['started', 'stopped', 'started'])
+  assert.notEqual(announces[2].peer_id, announces[0].peer_id)
+  assert.equal(await remote.connect(1), true)
+})
+
 const UPLOAD_MODE = 1 << 1
 
 test('a download that leaves upload mode with its metadata in starts again under a new id, and answers at once the remote the mode closed', async t => {

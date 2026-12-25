@@ -519,6 +519,10 @@ export class FakeSession {
     return this.views.get(handle)?.private
   }
 
+  hangUps(handle) {
+    return this.views.get(handle)?.hangUps ?? 0
+  }
+
   webSocketTrackers(handle) {
     return this.views.get(handle)?.trackers ?? []
   }
