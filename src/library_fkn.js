@@ -33,14 +33,24 @@ addToLibrary({
 
     pendingTick: false,
     // A MessageChannel post has no 4ms setTimeout-min-delay floor and doesn't starve macrotasks the way
-    // self-rearming queueMicrotask does. Never a timer: a 16 ms wait after a tick that found nothing to do
+    // self-rearming queueMicrotask does. Not a timer each time: a 16 ms wait after a tick that found nothing to do
     // held every receive burst back, and capped a download from 4 local seeders at about 10 MB/s.
     scheduleTick() {
       FKN.stats.schedule++
       // a socket event can land after teardown, with no session left to tick
       if (FKN.pendingTick || !FKN._mc) return
       FKN.pendingTick = true
-      FKN._mc.port2.postMessage(null)
+      if (performance.now() < FKN.timersAt) FKN._mc.port2.postMessage(null)
+      else setTimeout(FKN._timerTick)
+    },
+    // Safari runs no timer in a worker that always has a message waiting, so a loop of posts alone stops the host's
+    // timers for as long as the engine is busy (2 s of 2 s, WebKit 27.2, 2026-12-25). Ten turns a second are enough:
+    // each costs the engine about 1 ms, and up to 80 ms in a hidden Chromium page on macOS.
+    TIMERS_EVERY_MS: 100,
+    timersAt: 0,
+    _timerTick() {
+      FKN.timersAt = performance.now() + FKN.TIMERS_EVERY_MS
+      if (FKN.pendingTick) FKN._doTick()
     },
     _doTick() {
       FKN.pendingTick = false
