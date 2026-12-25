@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Banou <me@banou.dev>
+Date: Sat, 26 Dec 2026 00:00:00 +0900
+Subject: [PATCH] fix: a torrent older than the DHT is asked for, and a failed name again
+
+---
+diff --git a/include/libtorrent/aux_/resolver.hpp b/include/libtorrent/aux_/resolver.hpp
+index b31693615..c3a3e8cf1 100644
+--- a/include/libtorrent/aux_/resolver.hpp
++++ b/include/libtorrent/aux_/resolver.hpp
+@@ -62,6 +62,9 @@ struct TORRENT_EXTRA_EXPORT resolver final : resolver_interface
+ 
+ 	void set_cache_timeout(seconds timeout) override;
+ 
++	// WASM patch: a name that could not be looked up is not refused any longer
++	void forget_failed() { m_failed_cache.clear(); }
++
+ #ifdef __EMSCRIPTEN__
+ 	// Drives the JS-side DNS path's completion. Public so the C trampoline
+ 	// (in resolver.cpp) can call it via the static g_active_resolver
+diff --git a/include/libtorrent/aux_/session_impl.hpp b/include/libtorrent/aux_/session_impl.hpp
+index a98e00ac0..fde0df7c5 100644
+--- a/include/libtorrent/aux_/session_impl.hpp
++++ b/include/libtorrent/aux_/session_impl.hpp
+@@ -878,6 +878,9 @@ namespace aux {
+ 			void update_count_slow();
+ 			void update_dht_bootstrap_nodes();
+ 
++			// WASM patch: a network is there again, or for the first time
++			void network_back();
++
+ 			void update_socket_buffer_size();
+ 			void update_dht_announce_interval();
+ 			void update_download_rate();
+diff --git a/include/libtorrent/torrent.hpp b/include/libtorrent/torrent.hpp
+index fd34932ca..8c6dee699 100644
+--- a/include/libtorrent/torrent.hpp
++++ b/include/libtorrent/torrent.hpp
+@@ -869,6 +869,7 @@ namespace libtorrent {
+ 
+ #ifndef TORRENT_DISABLE_DHT
+ 		void dht_announce();
++		bool should_announce_dht() const;
+ #endif
+ 
+ #if TORRENT_ABI_VERSION == 1
+@@ -1412,7 +1413,6 @@ namespace libtorrent {
+ 		static void on_dht_announce_response_disp(std::weak_ptr<torrent> t
+ 			, protocol_version v, std::vector<tcp::endpoint> const& peers);
+ 		void on_dht_announce_response(protocol_version v, std::vector<tcp::endpoint> const& peers);
+-		bool should_announce_dht() const;
+ #endif
+ 
+ #ifndef TORRENT_DISABLE_STREAMING
+diff --git a/src/session_impl.cpp b/src/session_impl.cpp
+index c6bdfa36b..1ca01ad85 100644
+--- a/src/session_impl.cpp
++++ b/src/session_impl.cpp
+@@ -5790,6 +5790,16 @@ namespace {
+ #endif
+ 	}
+ 
++	void session_impl::network_back()
++	{
++		// a name that failed without a network would be refused for another 150 s
++		m_host_resolver.forget_failed();
++#ifndef TORRENT_DISABLE_DHT
++		// they are looked up once per session, and the DHT finds nobody without them
++		if (m_dht_router_nodes.empty()) update_dht_bootstrap_nodes();
++#endif
++	}
++
+ 	void session_impl::update_count_slow()
+ 	{
+ 		error_code ec;
+@@ -6221,6 +6231,12 @@ namespace {
+ 		};
+ 
+ 		m_dht->start(cb);
++
++		// WASM patch: a torrent that began before the DHT was passed over (torrent::start_announcing),
++		// and its turn is minutes away. The DHT's first nodes are looked up through the page, so that
++		// was every torrent a page opens with
++		for (auto const& t : m_torrents)
++			if (t->should_announce_dht()) prioritize_dht(t);
+ 	}
+ 
+ 	void session_impl::stop_dht()
+@@ -6919,7 +6935,9 @@ namespace {
+ 			// we have prioritized torrents that need
+ 			// an initial DHT announce. Don't wait too long
+ 			// until we announce those.
+-			delay = std::min(4000, delay);
++			// WASM patch: 4 s each, a page that opens with three downloads found the peers of
++			// the last one 8 s later
++			delay = std::min(500, delay);
+ 		}
+ 
+ 		m_dht_announce_timer.expires_after(milliseconds(delay));

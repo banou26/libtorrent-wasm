@@ -519,6 +519,7 @@ addToLibrary({
         const a = sock.address()
         st.localAddr = a.address; st.localPort = a.port; st.localFamily = a.family
         const away = st.outageAt == null ? 0 : Date.now() - st.outageAt
+        if (st.outageAt != null) Module._lt_session_network_back?.()
         if (a.port !== FKN.announced || away > FKN.ANNOUNCE_AFTER_MS) FKN.announce(a.port)
         st.dead = false
         // a healed socket starts its backoff over, so a later drop is not punished for this one

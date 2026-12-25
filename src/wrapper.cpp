@@ -1548,6 +1548,16 @@ LT_API int lt_session_redial_cut_peers() {
   return 0;
 }
 
+// Every torrent asks its trackers and the DHT for people now, or only those that know nobody.
+static void ask_for_peers(bool all) {
+  // libtorrent's own list rather than `handles`, which a torrent joins only at its alert pass
+  for (auto const& h : g_session->ses->native_handle()->get_torrents()) {
+    if (!all && h.native_handle()->num_known_peers() > 0) continue;
+    h.force_reannounce(0, -1, lt::torrent_handle::ignore_min_interval);
+    h.force_dht_announce();
+  }
+}
+
 // Announce `port` to trackers and the DHT from now on, at once: the shim calls it when the udp socket
 // comes up on a port they were not told, or have forgotten (library_fkn.js, announce). libtorrent
 // caches its listen ports at setup and every announce path reads tcp/udp_external_port(), which return
@@ -1563,11 +1573,21 @@ LT_API int lt_session_set_external_port(int port) {
         ls->udp_port_mapping[lt::portmap_transport::natpmp].port = port;
       }
     });
-    // libtorrent's own list rather than `handles`, which a torrent joins only at its alert pass
-    for (auto const& h : g_session->ses->native_handle()->get_torrents()) {
-      h.force_reannounce(0, -1, lt::torrent_handle::ignore_min_interval);
-      h.force_dht_announce();
-    }
+    ask_for_peers(true);
+  });
+  return 0;
+}
+
+// The network is back, or there for the first time on a page that opened without one: the shim calls it when the udp socket
+// comes up after an outage, ahead of an lt_session_set_external_port. What failed meanwhile says nothing, so names are looked
+// up again (patch 0031), and a torrent that knows nobody asks again: its trackers had put their next try off by minutes and the
+// DHT by up to fifteen. The others dial the people they know.
+LT_API int lt_session_network_back() {
+  if (!g_session) return -1;
+  boost::asio::post(*g_session->ioc, [] {
+    if (!g_session || !g_session->ses) return;
+    g_session->ses->native_handle()->network_back();
+    ask_for_peers(false);
   });
   return 0;
 }

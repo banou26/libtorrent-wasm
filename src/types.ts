@@ -36,6 +36,8 @@ export interface LtModule {
    * The shim calls it when the udp socket heals on another port.
    */
   _lt_session_set_external_port(port: number): number
+  /** Ask again for what failed without a network. The shim calls it when the udp socket is back after an outage. */
+  _lt_session_network_back(): number
 
   _lt_session_add_magnet(magnet: number, savePath: number): number
   _lt_session_add_torrent_file(buf: number, len: number, savePath: number): number

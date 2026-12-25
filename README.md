@@ -286,6 +286,11 @@ sockets under them, so libtorrent never sees the outage:
   names it. After an outage of more than 10 minutes (`ANNOUNCE_AFTER_MS`) the
   same port is announced again too: each try that failed meanwhile put a
   tracker's next one off, by up to an hour.
+- A name that could not be looked up meanwhile is looked up again, where
+  libtorrent refuses it for another 150 s, and so are the DHT's first nodes,
+  which it looks up once per session (patch 0031). A torrent that knows nobody
+  asks its trackers and the DHT at once. All of this holds for a session that
+  is older than its network too, as on a page opened before the wifi is there.
 - When the UDP socket comes back more than 4 s after the drop
   (`REDIAL_AFTER_MS`), which is a relay away for more than about 3 s, every uTP
   peer the engine can dial back is sent a reset and disconnected, and once the
@@ -1253,3 +1258,4 @@ rerun `make apply-patches`; rejected hunks must be reconciled manually.
 | 0028 | An urgent block that would come after its deadline is asked of a second peer, if that one would send it in half the time and at least a second sooner. When a block would come is worked out from what its peer sends and has on order before it, and what the block is late by counts on top: a peer may send others and never this one, or have gone without a word. Upstream asks for a piece again only after as long as the urgent pieces before took, and asks no peer that is behind by 2 s: with 26 peers and 1 MB/s a film's picture then came after 14 s, and with this after 9. |
 | 0029 | While the most urgent piece is overdue, a peer in slow start has no more blocks on order than it sends in `request_queue_time`, as after slow start. Upstream lets its queue grow by one with every block it sends, and an urgent block waits behind all of them. In the same swarm the picture came after 7 s, not 9, and with 60 peers and 10 MB/s after 3.8 s, not 5.7. |
 | 0030 | A peer over a `paced` stream has no more blocks on order than its path holds, which the engine learns from how long they take: its queue grows by half a block with each block until they wait somewhere on their way, and slowly from then on. Upstream asks a new peer for up to 500 blocks, 8 MB. Over a data channel hundreds of packets are then lost at once, after which Chromium and Firefox send at 50 to 100 kB/s for 5 to 80 s. 40 MB between two browsers took 19 to 26 s at 50 Mbit/s and 30 ms, now 8, and did not come within a minute at 100 Mbit/s and 80 ms, now 6 to 7 s. An urgent block does not go out past the full queue of such a peer: a reader's jump was a burst of its own. |
+| 0031 | A torrent that began before the DHT is asked for as soon as the DHT is there. Upstream passes it over until its next turn, up to 15 minutes later, and the DHT waits for its first nodes' names, which a page looks up through its relay: so no torrent a page opens with was asked for. Torrents that wait are asked for half a second apart, not 4 s. `network_back()` looks up again what failed without a network: names, which upstream refuses for 150 s, and the DHT's first nodes, which it looks up once. |
