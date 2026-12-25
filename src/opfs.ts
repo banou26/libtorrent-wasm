@@ -139,6 +139,8 @@ export class OPFSStorage implements StorageBackend {
   async deleteFiles(id: number, _flags: number): Promise<void> {
     const e = this.storages.get(id)
     if (!e) return
+    // a file is locked from the moment it is being opened, and a locked one is not removed
+    while (e.opening.size) await Promise.allSettled(e.opening.values())
     for (const h of e.files.values()) try { h.close() } catch {}
     e.files.clear()
     for (const meta of e.fileMeta) {
@@ -163,7 +165,8 @@ export class OPFSStorage implements StorageBackend {
     if (pending) return pending
     const p = this.openFileSlow(id, fileIndex)
     e.opening.set(fileIndex, p)
-    p.finally(() => e.opening.delete(fileIndex))
+    const settled = () => { e.opening.delete(fileIndex) }
+    p.then(settled, settled)
     return p
   }
 
@@ -178,6 +181,11 @@ export class OPFSStorage implements StorageBackend {
       dir = await dir.getDirectoryHandle(s, { create: true })
     }
     const h = await createSyncAccessHandle<FileSystemSyncAccessHandle>(await dir.getFileHandle(name, { create: true }) as any)
+    // a handle nobody closes keeps its file locked for as long as the worker lives, for the torrent's next storage too
+    if (this.storages.get(id) !== e) {
+      h.close()
+      throw new Error(`storage ${id} is gone`)
+    }
     e.files.set(fileIndex, h)
     return h
   }

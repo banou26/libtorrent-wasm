@@ -64,6 +64,33 @@ const withRoot = async (root, run) => {
   }
 }
 
+const locked = () => new DOMException('No modification allowed', 'NoModificationAllowedError')
+
+/** A folder whose files each take one handle at a time and are locked from the ask on, also against being removed (Firefox and Chromium 159). */
+const lockingDir = () => {
+  const files = new Map()
+  return {
+    files,
+    async getDirectoryHandle() { return this },
+    async getFileHandle(name) {
+      if (!files.has(name)) files.set(name, { bytes: new Uint8Array(0), locked: false })
+      const file = files.get(name)
+      return {
+        async createSyncAccessHandle() {
+          if (file.locked) throw locked()
+          file.locked = true
+          await new Promise((resolve) => setTimeout(resolve, 5))
+          return { ...accessHandle(file), close() { file.locked = false } }
+        },
+      }
+    },
+    async removeEntry(name) {
+      if (files.get(name)?.locked) throw locked()
+      files.delete(name)
+    },
+  }
+}
+
 const SILENT = Symbol('never settled')
 const within = (ask, ms) => {
   let timer
@@ -91,4 +118,30 @@ test('the control: the fake drops an ask on a handle nothing holds', async () =>
   const dir = makeDir()
   const asks = await Promise.all(files.map((_, i) => within((async () => (await dir.getFileHandle(`f${i}`)).createSyncAccessHandle())(), 500)))
   assert.deepEqual(asks, files.map(() => SILENT))
+})
+
+test('a file still being opened when its torrent goes is free for the next one', async () => {
+  await withRoot(lockingDir(), async () => {
+    const storage = new OPFSStorage()
+    await storage.onNewStorage(1, '/dl', files)
+    const cut = storage.write(1, 0, 0, bytesOf(0)).catch(() => {})
+    await storage.onRemoveStorage(1)
+    await cut
+    await storage.onNewStorage(2, '/dl', files)
+    await storage.write(2, 0, 0, bytesOf(1))
+    assert.deepEqual(await storage.read(2, 0, 0, 64), bytesOf(1))
+  })
+})
+
+test('a file still being opened is deleted with the others', async () => {
+  const dir = lockingDir()
+  await withRoot(dir, async () => {
+    const storage = new OPFSStorage()
+    await storage.onNewStorage(1, '/dl', files)
+    await storage.write(1, 0, 0, bytesOf(0))
+    const cut = storage.write(1, 1, 0, bytesOf(1)).catch(() => {})
+    await storage.deleteFiles(1, 0)
+    await cut
+    assert.deepEqual([...dir.files.keys()], [])
+  })
 })
