@@ -15,6 +15,9 @@ import { Worker } from 'node:worker_threads'
 
 const ENGINE = new URL('./rig/outage-swarm.mjs', import.meta.url)
 const GONE = 'the port is not a public port of the tunnel'
+// An announce's reply is let in before anything else happens: while one is in flight a pause sends no 'stopped'
+// (announce_infohash::can_announce refuses while updating), and a relay dropped then takes the reply with it.
+const REPLY_MS = 2_000
 
 // libtorrent announces to a loopback http tracker only when its path is exactly /announce
 const tracker = (t) => new Promise((resolve) => {
@@ -49,9 +52,7 @@ const leech = async (t, options) => {
   }
   // a pause and a resume, each announced, and the ports they were announced with
   const pauseResume = async () => {
-    // a pause while an announce is in flight sends no 'stopped' (announce_infohash::can_announce
-    // refuses while updating), so the last one's reply is let in first
-    await sleep(2_000)
+    await sleep(REPLY_MS)
     const from = announces.length
     worker.postMessage('pause')
     await until('the stopped announce', () => announces.slice(from).some((a) => a.event === 'stopped'), 10_000)
@@ -66,6 +67,7 @@ const leech = async (t, options) => {
 const moved = async (t, noExport) => {
   const { announces, worker, until, pauseResume, last } = await leech(t, { noExport })
   const old = await until('the first announce', () => last()?.port && announces.some((a) => a.port === last().port) && last().port, 30_000)
+  await sleep(REPLY_MS)
   worker.postMessage('drop')
   await sleep(300)
   worker.postMessage({ restore: { portsGone: GONE } })
