@@ -329,7 +329,10 @@ within 10 s of its return in 4 of 72 runs, and in the 2 of 25 instrumented
 runs where a datagram went to the last refused replacement; with it away 14 s
 none moved within 5 s in 11 of 12 runs, the next resend being due 21.0 s after
 the drop. Since: 36 of 36 and 12 of 12, 1.8 to 4.0 s after the relay, and no
-datagram to a socket without a port in 24 instrumented runs.
+datagram to a socket without a port in 24 instrumented runs. Packets lost right
+before the relay went still cost it the next resend, 17 s after the return in 21
+of 576 runs, all on slow machines: the resend that waited was the newest packet,
+not the oldest (patch 0034).
 
 The reset's number decides it when this end sent packets into the outage. The
 remote then takes the FIN of the disconnect only after those packets, and they
@@ -1262,3 +1265,4 @@ rerun `make apply-patches`; rejected hunks must be reconciled manually.
 | 0031 | A torrent that began before the DHT is asked for as soon as the DHT is there. Upstream passes it over until its next turn, up to 15 minutes later, and the DHT waits for its first nodes' names, which a page looks up through its relay: so no torrent a page opens with was asked for. Torrents that wait are asked for half a second apart, not 4 s. `network_back()` looks up again what failed without a network: names, which upstream refuses for 150 s, and the DHT's first nodes, which it looks up once. |
 | 0032 | A free slot of a peer is given the urgent pieces in the order of their deadlines, before anything else. Upstream goes by the deadlines once a second only. In between it finishes the pieces it began, wherever they are, and then takes the urgent ones in random order, which a peer over a data channel gets all of them in. From one peer with 650 kB/s the first piece of a film came as the twentieth, after 2.9 s, and what a reader needs after a jump behind what it had asked for before. |
 | 0033 | A limited rate goes out in steps, not in bursts. Upstream waits until all that a peer asked for is granted, up to 20 rounds of half a second, and a peer asks for all it has ready to send, which we let grow to 512 KiB and more for far peers. So somebody who shares at 200 kB/s sent nothing for 2 s and then 400 kB at once. Now it goes out as soon as a block's worth is granted, and the same holds for a limited download. |
+| 0034 | After a uTP timeout the oldest packet goes first, also when the UDP socket refused a newer one before. Upstream left that one in front. With a relay that went away while the engine was sending, it went out first at the return and filled the window of one packet that a timeout leaves, and no byte moved until the next timeout, up to 16 s later. |

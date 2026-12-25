@@ -61,9 +61,10 @@ const swarm = async (t, behind) => {
   const relayed = behind === 'seed' ? seed : leech
 
   // the relay away for `ms`, then back: the report that says it is back, and what the leech had then
-  const outage = async (ms) => {
+  const outage = async (ms, how = 'drop') => {
     const before = relayed.last()
-    relayed.worker.postMessage('drop')
+    relayed.worker.postMessage(how)
+    await relayed.next('the relay away', (r) => r.dropAt >= before.at, 40)
     await sleep(ms)
     const asked = Date.now()
     relayed.worker.postMessage('restore')
@@ -122,6 +123,14 @@ describe('a relay that comes back after an outage', { concurrency: true }, () =>
   it('a seed behind it for 14 s resends as its socket comes back, and serves that peer within 5 s', async (t) => {
     const { outage, resumed } = await swarm(t, 'seed')
     await resumed(await outage(14_000), 5_000)
+  })
+
+  // Packets were on their way as the relay went, and the engine had more to send while it was away. That newest one went out
+  // first at the return, filled the window of one packet that a timeout leaves, and the peer still missed the oldest: no byte
+  // moved before the resend 21.0 s after the drop (patch 0034).
+  it('a seed behind it for 14 s whose last packets were lost resends the oldest first, and serves that peer within 5 s', async (t) => {
+    const { outage, resumed } = await swarm(t, 'seed')
+    await resumed(await outage(14_000, 'lose'), 5_000)
   })
 
   // two outages take 63 s, past the 60 s the suite gives a test

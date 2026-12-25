@@ -4,7 +4,8 @@
 // runs on node's own sockets or, with `relay` set, behind a relay that can be taken away
 // (relay-host.mjs), which the parent does by posting 'drop' and 'restore'. Every 250 ms each reports
 // to the parent, the one behind the relay with the uTP resets it sent after the relay was back. A
-// 'restore' may be { restore: <relay-host restore options> }, and 'pause' and 'resume' act on the
+// 'restore' may be { restore: <relay-host restore options> }, 'lose' is a 'drop' while it sends, with
+// the last 20 full packets and all after them lost on their way, and 'pause' and 'resume' act on the
 // torrent. `noExport` takes lt_session_set_external_port away, as an engine without it.
 //
 // workerData: { role: 'seed', dir, torrent, uploadBps, relay, noExport }
@@ -49,7 +50,15 @@ if (relay) {
     else if (restoreAt != null && header.type === 3) resets.push(header)
   }
   parentPort.on('message', async (action) => {
-    if (action === 'drop') { dropAt = Date.now(); relay.drop() }
+    const drop = () => { dropAt = Date.now(); relay.drop() }
+    if (action === 'drop') drop()
+    else if (action === 'lose') {
+      let lost = 0
+      relay.loses = (bytes) => {
+        if (bytes.length > 1000 && ++lost === 20) setImmediate(() => { drop(); relay.loses = null })
+        return lost > 0
+      }
+    }
     else if (action === 'pause') session.pauseTorrent(handle)
     else if (action === 'resume') session.resumeTorrent(handle)
     else { await relay.restore(action.restore); restoreAt = Date.now() }

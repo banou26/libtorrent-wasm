@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Banou <me@banou.dev>
+Date: Sat, 26 Dec 2026 00:00:00 +0900
+Subject: [PATCH] fix: after a uTP timeout the oldest packet goes first
+
+---
+diff --git a/src/utp_stream.cpp b/src/utp_stream.cpp
+index b290bad3f..dd30a1a86 100644
+--- a/src/utp_stream.cpp
++++ b/src/utp_stream.cpp
+@@ -3549,6 +3549,13 @@ void utp_socket_impl::tick(time_point const now)
+ 			m_bytes_in_flight -= p->size - p->header_size;
+ 			UTP_LOGV("%8p: Packet %d lost (timeout).\n", static_cast<void*>(this), i);
+ 		}
++		// WASM patch: the oldest goes first. One that the UDP socket did not take waits here already, the newest of all:
++		// it went out first once the socket was back, filled the window of one packet, and the remote still missed the oldest
++		std::sort(m_needs_resend.begin(), m_needs_resend.end(), [](packet const* lhs, packet const* rhs)
++			{
++				return compare_less_wrap(reinterpret_cast<utp_header const*>(lhs->buf)->seq_nr
++					, reinterpret_cast<utp_header const*>(rhs->buf)->seq_nr, ACK_MASK);
++			});
+ 
+ 		TORRENT_ASSERT(m_bytes_in_flight == 0);
+ 

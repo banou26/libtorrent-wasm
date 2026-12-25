@@ -21,8 +21,8 @@ const refused = (emitter, what) => setTimeout(() => emitter.emit('error', new Er
  * port its sockets held at the drop taken by somebody else when `portsTaken` is set, or refused
  * with the text `portsGone` names, as a WebVpnError the way @fkn/lib's broker hands it on, as a
  * replaced tunnel refuses its predecessor's ports. `close()` ends the blockers. `binds` records
- * every bind and listen asked of it, and `onSend(bytes, address, port)`, when set, sees every
- * datagram that leaves.
+ * every bind and listen asked of it, `onSend(bytes, address, port)`, when set, sees every datagram
+ * that leaves, and `loses(bytes)`, when set, says which of them get lost on their way.
  */
 export const createRelayHost = () => {
   let up = true
@@ -80,7 +80,9 @@ export const createRelayHost = () => {
     }
     send(buf, offset, length, port, address) {
       if (!this.real || !loopback(address)) return
-      host.onSend?.(buf.subarray(offset, offset + length), address, port)
+      const bytes = buf.subarray(offset, offset + length)
+      host.onSend?.(bytes, address, port)
+      if (host.loses?.(bytes)) return
       this.real.send(buf, offset, length, port, address)
     }
     close() {
@@ -161,6 +163,7 @@ export const createRelayHost = () => {
 
   const host = {
     onSend: null,
+    loses: null,
     net: { connect, createServer: () => new Server() },
     dgram: { createSocket: () => new Udp() },
     binds,
