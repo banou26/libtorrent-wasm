@@ -85,6 +85,7 @@ export class ScriptedPeer {
   #metadata
   #donthave
   #hashes
+  #cancelled
 
   /**
    * `reqq` is how many requests this peer says it takes at once, and `listenPort` the port it says
@@ -92,8 +93,10 @@ export class ScriptedPeer {
    * with it the peer says it holds the metadata, and answers every request for a piece of it.
    * `donthave: false` leaves lt_donthave out of its extension handshake. `hashes(request)` returns the
    * answer to a request for hashes, or null to refuse it. Without it such a request gets no answer.
+   * `cancelled(request)` says whether a block the engine no longer wants had yet to be sent: then the peer answers
+   * with the reject that BEP 6 asks for. Without it a cancel gets no answer.
    */
-  constructor({ infoHash, port, serve = null, socket = null, reqq = 0, listenPort = 0, metadata = null, donthave = true, hashes = null }) {
+  constructor({ infoHash, port, serve = null, socket = null, reqq = 0, listenPort = 0, metadata = null, donthave = true, hashes = null, cancelled = null }) {
     // a v2-only torrent's handshake carries its hash cut to 20 bytes
     this.infoHash = Buffer.from(infoHash, 'hex').subarray(0, 20)
     this.port = port
@@ -104,6 +107,7 @@ export class ScriptedPeer {
     this.#metadata = metadata
     this.#donthave = donthave
     this.#hashes = hashes
+    this.#cancelled = cancelled
   }
 
   /**
@@ -235,7 +239,9 @@ export class ScriptedPeer {
       const data = this.#serve(piece, offset, length)
       if (data) this.send(piece, offset, data)
     } else if (id === MSG.cancel) {
-      this.cancels.push({ piece: payload.readUInt32BE(0), offset: payload.readUInt32BE(4), length: payload.readUInt32BE(8) })
+      const request = { piece: payload.readUInt32BE(0), offset: payload.readUInt32BE(4), length: payload.readUInt32BE(8) }
+      this.cancels.push(request)
+      if (this.#cancelled?.(request)) this.#socket.write(frame(MSG.reject, payload))
     } else if (id === MSG.hashRequest && this.#hashes) {
       // after the 32 bytes that name the file by its root
       const [base, index, count, proof] = [32, 36, 40, 44].map((at) => payload.readUInt32BE(at))

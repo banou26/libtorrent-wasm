@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Banou <me@banou.dev>
+Date: Sat, 26 Dec 2026 00:00:00 +0900
+Subject: [PATCH] fix: a peer that fell silent is not counted on
+
+---
+diff --git a/include/libtorrent/peer_connection.hpp b/include/libtorrent/peer_connection.hpp
+index 5c9587131..9b26c7411 100644
+--- a/include/libtorrent/peer_connection.hpp
++++ b/include/libtorrent/peer_connection.hpp
+@@ -648,6 +648,11 @@ namespace aux {
+ 
+ 		bool can_request_time_critical() const;
+ 
++		// WASM patch: whether it owes blocks and sent nothing for a second, or for one and a
++		// half where it never sent any. Two in three of those send nothing for another
++		// second either, and one in three nothing for three (720 starts of real films)
++		bool fell_silent() const;
++
+ 		// returns true if the specified block was actually made time-critical.
+ 		// if the block was already time-critical, it returns false.
+ 		bool make_time_critical(piece_block const& block);
+@@ -921,6 +926,10 @@ namespace aux {
+ 		// piece packet from this peer
+ 		aux::relative_time m_last_piece;
+ 
++		// WASM patch: when this peer last sent any of a block, or was first asked for one
++		// after it owed none, see fell_silent()
++		aux::relative_time m_silent_since;
++
+ 		// the time we sent a request to
+ 		// this peer the last time
+ 		aux::relative_time m_last_request;
+diff --git a/src/peer_connection.cpp b/src/peer_connection.cpp
+index acdce70ac..f7940203a 100644
+--- a/src/peer_connection.cpp
++++ b/src/peer_connection.cpp
+@@ -2684,6 +2684,7 @@ namespace libtorrent {
+ 	{
+ 		TORRENT_ASSERT(is_single_thread());
+ 		m_last_piece.set(m_connect, aux::time_now());
++		m_silent_since = m_last_piece;
+ 		TORRENT_ASSERT_VAL(m_outstanding_bytes >= bytes, m_outstanding_bytes - bytes);
+ 		m_outstanding_bytes -= bytes;
+ 		if (m_outstanding_bytes < 0) m_outstanding_bytes = 0;
+@@ -3566,9 +3567,17 @@ namespace libtorrent {
+ 		return m_allowed_fast;
+ 	}
+ 
++	bool peer_connection::fell_silent() const
++	{
++		return !m_download_queue.empty()
++			&& aux::time_now() - m_silent_since.get(m_connect)
++				> milliseconds(m_statistics.total_payload_download() > 0 ? 1000 : 1500);
++	}
++
+ 	bool peer_connection::can_request_time_critical() const
+ 	{
+ 		TORRENT_ASSERT(is_single_thread());
++		if (fell_silent()) return false;
+ 		if (has_peer_choked() || !is_interesting()) return false;
+ 		if (int(m_download_queue.size()) + int(m_request_queue.size())
+ 			> m_desired_queue_size * 2) return false;
+@@ -4076,6 +4085,8 @@ namespace libtorrent {
+ 		if (!has_room() || t->upload_mode()) return;
+ 
+ 		bool const empty_download_queue = m_download_queue.empty();
++		bool const owed_nothing = std::none_of(m_download_queue.begin(), m_download_queue.end()
++			, [](pending_block const& b) { return !b.not_wanted; });
+ 
+ 		while (!m_request_queue.empty() && has_room())
+ 		{
+@@ -4188,6 +4199,7 @@ namespace libtorrent {
+ #endif
+ 		}
+ 		m_last_piece.set(m_connect, aux::time_now());
++		if (owed_nothing) m_silent_since = m_last_piece;
+ 
+ 		if (!m_download_queue.empty()
+ 			&& empty_download_queue)
+diff --git a/src/torrent.cpp b/src/torrent.cpp
+index 84616bc23..9c20c45d6 100644
+--- a/src/torrent.cpp
++++ b/src/torrent.cpp
+@@ -11461,7 +11461,8 @@ namespace {
+ 				bytes += block_size();
+ 				if (b.not_wanted || b.timed_out
+ 					|| m_picker->piece_priority(b.block.piece_index) != top_priority) continue;
+-				std::int64_t const ms = total_milliseconds(p->time_to_send(bytes)
++				// nobody waits for one that fell silent
++				std::int64_t const ms = p->fell_silent() ? 60'000 : total_milliseconds(p->time_to_send(bytes)
+ 					+ std::max(time_duration(0), now - b.due));
+ 				auto const known = due.emplace(b.block, ms).first;
+ 				known->second = std::min(known->second, ms);

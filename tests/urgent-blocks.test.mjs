@@ -4,6 +4,7 @@
 // peer that a free slot gave it to between two looks or at one that never sends it, is asked of a second one (patch 0028).
 // And as it waits behind all that its peer was asked for before, slow start is short while a piece is overdue (patch 0029).
 // A free slot of a peer is given the urgent pieces in the order of their deadlines, before anything else (patch 0032).
+// What a peer owes that sent nothing for a second is asked of the best other one (patch 0035).
 
 import assert from 'node:assert/strict'
 import path from 'node:path'
@@ -40,8 +41,35 @@ const setup = async (t, size, length) => {
       await open
       return peer
     },
+    /** A seed that sends one block after the other at its speed, and lets go of those that are cancelled. After `stops()` it sends nothing more. */
+    joinsInTurn: async (bytesPerSecond) => {
+      const [ours, theirs] = streamPipe(), waiting = []
+      let busy = false, gone = false
+      const work = () => {
+        if (busy || gone || !waiting.length) return
+        busy = true
+        const { piece, offset, length } = waiting.shift(), at = piece * pieceLength + offset
+        setTimeout(() => { busy = false; peer.send(piece, offset, fx.bytes.subarray(at, at + length)); work() }, length / bytesPerSecond * 1000)
+      }
+      const peer = new ScriptedPeer({
+        infoHash,
+        socket: theirs,
+        serve: (piece, offset, length) => { waiting.push({ piece, offset, length }); work(); return null },
+        cancelled: (request) => {
+          if (gone) return false
+          const at = waiting.findIndex(({ piece, offset }) => piece === request.piece && offset === request.offset)
+          return at >= 0 && waiting.splice(at, 1).length > 0
+        },
+      })
+      const open = peer.connect()
+      session.addPeerStream(handle, ours)
+      await open
+      // says what it still owes
+      return Object.assign(peer, { stops: () => { gone = true; return [...waiting] } })
+    },
     hurry: (piece) => session.setPieceDeadline(handle, piece, 0),
     read: (piece) => session.setStreamWindow(handle, [piece * pieceLength, size - 1].map((offset) => ({ fileIndex: 0, offset })), { windowPieces: 40, deadlineStepMs: 100 }),
+    done: () => session.status(handle)?.totalDone ?? 0,
     onOrder: async () => (await session.peers(handle)).reduce((blocks, peer) => blocks + peer.requestsInFlight, 0),
     held: (piece) => !!((session.bitfield(handle)?.pieces[piece >> 3] ?? 0) & (0x80 >> (piece & 7))),
   }
@@ -111,4 +139,18 @@ for (const paced of [false, true]) test(`${paced ? 'a paced' : 'a'} peer is aske
   await waitFor('requests after the jump', () => peer.requests.length >= before + 24)
   const pieces = order(peer.requests.slice(before)).filter((piece) => piece !== last)
   assert.deepEqual(pieces.slice(0, 5), [120, 121, 122, 123, 124])
+})
+
+test('the urgent blocks of a peer that fell silent are asked of a busy one within two looks', async (t) => {
+  const { done, joinsInTurn, read } = await setup(t, 64 * MiB, 64 * 1024)
+  const one = await joinsInTurn(1_000_000), other = await joinsInTurn(1_000_000)
+  await waitFor('some seconds of both', () => done() >= 6 * MiB, 20_000)
+  const urgent = ({ piece }) => piece >= 700 && piece < 740
+  read(700)
+  await waitFor('a good part of the window to be asked of it', () => one.requests.filter(urgent).length >= 30, 5000)
+  const owed = one.stops().filter(urgent)
+  assert.ok(owed.length >= 10, `it owes ${owed.length} blocks`)
+  // silent for a second, then up to a second until the next look. A busy peer was asked only for a block two seconds late.
+  const asked = () => owed.filter((block) => other.requests.some(({ piece, offset }) => piece === block.piece && offset === block.offset)).length
+  await waitFor('all of them to be asked of the other', () => asked() === owed.length, 2500)
 })
