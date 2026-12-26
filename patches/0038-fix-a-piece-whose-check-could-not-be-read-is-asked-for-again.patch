@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Banou <me@banou.dev>
+Date: Sat, 26 Dec 2026 00:00:00 +0900
+Subject: [PATCH] fix: a piece whose check could not be read is asked for again
+
+---
+diff --git a/src/torrent.cpp b/src/torrent.cpp
+index 292dfb84a..fd2a8024d 100644
+--- a/src/torrent.cpp
++++ b/src/torrent.cpp
+@@ -4298,6 +4298,12 @@ namespace {
+ 
+ 		if (disk_error)
+ 		{
++			// WASM patch: every block of the piece counts as downloaded, so
++			// nobody would be asked for it again, nor would it be checked again.
++			// A torrent that goes on after the error stood at 100 % for good.
++			m_ses.disk_thread().async_clear_piece(m_storage, piece
++				, [self = shared_from_this()](piece_index_t const p)
++				{ self->on_piece_fail_sync(p, {}); });
+ 			update_gauge();
+ 		}
+ 		else if (passed || v2_passed)
+-- 
+2.43.0

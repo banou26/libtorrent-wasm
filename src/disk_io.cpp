@@ -7,9 +7,11 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -89,9 +91,12 @@ struct read_job {
   std::function<void(disk_buffer_holder, storage_error const&)> handler;
 };
 
+using piece_key = std::pair<storage_index_t, piece_index_t>;
+
 struct write_job {
   std::function<void(storage_error const&)> handler;
   std::shared_ptr<disk_observer> observer;
+  piece_key piece;
 };
 
 struct simple_job {
@@ -304,7 +309,8 @@ struct wasm_disk_io final
       auto const job_id = next_job_id();
       {
         std::lock_guard<std::mutex> g(m_mu);
-        m_pending.emplace(job_id, write_job{std::move(handler), std::move(obs)});
+        m_pending.emplace(job_id, write_job{std::move(handler), std::move(obs), {idx, r.piece}});
+        ++m_landing[{idx, r.piece}].writes;
       }
       js_disk_write(static_cast<int>(idx), job_id, static_cast<int>(s.file_index),
                     s.offset, reinterpret_cast<std::uint8_t const*>(buf),
@@ -337,7 +343,8 @@ struct wasm_disk_io final
       };
       {
         std::lock_guard<std::mutex> g(m_mu);
-        m_pending.emplace(sub_id, write_job{std::move(sub_handler), shared_obs});
+        m_pending.emplace(sub_id, write_job{std::move(sub_handler), shared_obs, {idx, r.piece}});
+        ++m_landing[{idx, r.piece}].writes;
       }
       js_disk_write(static_cast<int>(idx), sub_id, static_cast<int>(s.file_index),
                     s.offset,
@@ -352,6 +359,18 @@ struct wasm_disk_io final
       span<sha256_hash> v2, disk_job_flags_t flags,
       std::function<void(piece_index_t, sha1_hash const&, storage_error const&)> handler) override
   {
+    // libtorrent asks for this right after it hands over the last block. Read before that has landed, the piece fails its
+    // check, and the peer that sent it is banned.
+    {
+      std::lock_guard<std::mutex> g(m_mu);
+      auto const it = m_landing.find({idx, piece});
+      if (it != m_landing.end()) {
+        it->second.checks.push_back([this, idx, piece, v2, flags, handler = std::move(handler)]() mutable {
+          async_hash(idx, piece, v2, flags, std::move(handler));
+        });
+        return;
+      }
+    }
     auto* se = storage_at(idx);
     if (!se) {
       post(m_ios, [handler, piece] {
@@ -593,6 +612,15 @@ struct wasm_disk_io final
         ? storage_error{error_code(err, system_category()), operation_t::file_write}
         : storage_error{});
     });
+    std::vector<std::function<void()>> checks;
+    {
+      std::lock_guard<std::mutex> g(m_mu);
+      auto const it = m_landing.find(job->piece);
+      if (it == m_landing.end() || --it->second.writes > 0) return;
+      checks = std::move(it->second.checks);
+      m_landing.erase(it);
+    }
+    for (auto& check : checks) check();
   }
 
   void complete_simple(std::uint64_t job_id) {
@@ -704,6 +732,7 @@ struct wasm_disk_io final
   void abort(bool) override {
     std::lock_guard<std::mutex> g(m_mu);
     m_pending.clear();
+    m_landing.clear();
   }
 
   void settings_updated() override {}
@@ -756,6 +785,9 @@ private:
 
   mutable std::mutex m_mu;
   std::unordered_map<std::uint64_t, pending_job> m_pending;
+  // the writes of each piece still on their way, and the checks that wait for them
+  struct landing { int writes = 0; std::vector<std::function<void()>> checks; };
+  std::map<piece_key, landing> m_landing;
   std::atomic<std::uint64_t> m_job_seq{0};
 };
 

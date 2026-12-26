@@ -184,6 +184,7 @@ export interface StorageBackend {
 
   /** One that ends because its torrent went rejects with an `AbortError`, and nothing is printed. So does a write. */
   read(id: number, fileIndex: number, offset: number, len: number): Uint8Array | Promise<Uint8Array>
+  /** A piece is read for its check once the writes of all its blocks have settled. */
   write(id: number, fileIndex: number, offset: number, bytes: Uint8Array): void | Promise<void>
 
   release?(id: number): Promise<void>
