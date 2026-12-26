@@ -7,19 +7,23 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import test from 'node:test'
-import { connect, fill, listen, MiB, once, receive, send, settled } from './rig/local.mjs'
+import { connect, fill, gathered, heard, listen, MiB, once, receive, send, settled, within } from './rig/local.mjs'
 import { spawnRemote } from './rig/remote.mjs'
 
 const TRANSFER = Number(process.env.WEBRTC_TEST_MIB ?? 16) * MiB
 
-async function linked(t, { offer = true, remoteOptions } = {}) {
+async function peers(t, remoteOptions) {
   const local = await listen()
   const remote = await spawnRemote(remoteOptions)
   t.after(async () => {
     await remote.exit()
     await local.close()
   })
-  const pc = new local.RTCPeerConnection()
+  return { local, remote, pc: new local.RTCPeerConnection() }
+}
+
+async function linked(t, { offer = true, remoteOptions } = {}) {
+  const { local, remote, pc } = await peers(t, remoteOptions)
   return { local, remote, pc, ...(await connect(pc, remote, { offer })) }
 }
 
@@ -75,6 +79,24 @@ for (const offer of [true, false]) {
     assert.equal(link.local.droppedDatagrams, 0)
   })
 }
+
+test('the remote can answer an ICE check before it gets our full answer and still exchange bytes', async (t) => {
+  const { local, remote, pc } = await peers(t)
+  const announced = heard(pc, 'datachannel')
+  const reply = new Promise((resolve) => local.socket.once('message', resolve))
+  remote.send({ t: 'offer', label: 'test' })
+  await pc.setRemoteDescription(await remote.next('description'))
+  await pc.setLocalDescription()
+  const answer = await gathered(pc)
+  const packet = await within(Promise.race([reply, remote.died]), 5000, 'no response to the first check')
+  assert.equal(packet.readUInt16BE(), 0x0101, 'STUN Binding success response')
+  remote.send({ t: 'remote', ...answer })
+  const opened = await remote.next('open')
+  // Before 0.24.6 this order can close the peer inside setRemoteDescription under load.
+  assert.ok(Number(opened.library.split('.')[2]) >= 6, `libdatachannel ${opened.library} needs the 0.24.6 startup fix`)
+  const { channel } = await within(announced, 5000, 'no channel from the remote')
+  await bothWays({ channel, remote }, 16384, 16384)
+})
 
 test('three remotes at once on one socket, two of them offering: 4 MiB each way each, hashes equal', async (t) => {
   const local = await listen()
