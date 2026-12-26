@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Banou <me@banou.dev>
+Date: Sat, 26 Dec 2026 00:00:00 +0900
+Subject: [PATCH] fix: wait for the file check before picking urgent blocks
+
+---
+diff --git a/src/torrent.cpp b/src/torrent.cpp
+index 2a640e8c1..81c6d4f5b 100644
+--- a/src/torrent.cpp
++++ b/src/torrent.cpp
+@@ -10684,7 +10684,10 @@
+ 		}
+ #endif // TORRENT_DEBUG_STREAMING
+ 
+-		if (!m_time_critical_pieces.empty() && !upload_mode())
++		// As in request_a_block(), wait for the files. Otherwise we can
++		// fill a peer's queue with requests it cannot send yet, leaving
++		// files_checked() no room to pick a block and start sending.
++		if (m_files_checked && !m_time_critical_pieces.empty() && !upload_mode())
+ 		{
+ 			request_time_critical_pieces();
+ 		}
+-- 
+2.43.0
+

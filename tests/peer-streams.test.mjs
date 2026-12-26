@@ -6,9 +6,10 @@ import assert from 'node:assert/strict'
 import path from 'node:path'
 import test from 'node:test'
 
-import { PEER_FLAG, Session } from '../build/index.js'
+import { PEER_FLAG, Session, TORRENT_STATE } from '../build/index.js'
 import { countingHost, inStreamRange } from './rig/counting-host.mjs'
 import { magnetFor } from './rig/make-torrent.mjs'
+import { STORAGE_NO_ERROR } from './rig/node-storage.mjs'
 import { waitFor } from './rig/peer-handshake.mjs'
 import { ScriptedPeer } from './rig/scripted-peer.mjs'
 import { MiB, done, fixture, savedSha256, startEngine, startSeeder, teardown, tempDir } from './rig/stream-engine.mjs'
@@ -41,6 +42,31 @@ test('two engines on one stream move a torrent from a magnet, each dialling its 
     assert.ok(ms < 2000, `the ${name} dialled its end ${Math.round(ms)} ms after addPeerStream`)
   }
   assert.ok(a.written > fx.meta.size, 'the seeder did not send the torrent over the stream')
+})
+
+test('a film opened during the storage check starts from the peer that sent the file list', async (t) => {
+  const defer = teardown(t)
+  const fx = fixture(defer, 2 * MiB, 64 * 1024)
+  const seeder = await startSeeder(defer, fx)
+  const leech = await startEngine(defer, path.join(fx.root, 'leech'))
+  const { session, storage, running } = leech
+  const check = Promise.withResolvers()
+  storage.check = () => check.promise
+  const handle = await running(session.addMagnet(magnetFor(fx.meta.infoHash, fx.meta.name), '/dl'))
+  const [a, b] = streamPipe({ paced: true }, { paced: true })
+  seeder.session.addPeerStream(seeder.handle, a)
+  session.addPeerStream(handle, b)
+  await waitFor('the file list from the seed', () => session.files(handle))
+  assert.ok(session.setStreamWindow(handle, [{ fileIndex: 0, offset: 0 }]))
+
+  // Keep the check open across the once-a-second choice of urgent blocks.
+  await sleep(1600)
+  assert.equal(session.status(handle).state, TORRENT_STATE.checkingResumeData)
+  const [peer] = await session.peers(handle)
+  check.resolve(STORAGE_NO_ERROR)
+  await waitFor('the download after the check', () => done(session, handle), 5000)
+  assert.equal(peer.requestsInFlight, 0, 'blocks reserved while the files were still being checked')
+  assert.equal(savedSha256(leech, handle), fx.sha256)
 })
 
 test('a session with a stream peer and a loopback tcp peer never hands its host a stream address', async (t) => {

@@ -432,7 +432,7 @@ export interface PeerInfo {
   rtt: number
   /** Pieces this peer has. */
   numPieces: number
-  /** Blocks we have asked this peer for and not yet received. */
+  /** Blocks queued for this peer, including requests that have yet to go out. */
   requestsInFlight: number
   /** Failed connection attempts to this peer. */
   failCount: number
