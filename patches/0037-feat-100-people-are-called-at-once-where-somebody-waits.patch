@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Banou <me@banou.dev>
+Date: Sat, 26 Dec 2026 00:00:00 +0900
+Subject: [PATCH] feat: 100 people are called at once where somebody waits
+
+---
+diff --git a/src/torrent.cpp b/src/torrent.cpp
+index fca336fd7..292dfb84a 100644
+--- a/src/torrent.cpp
++++ b/src/torrent.cpp
+@@ -3869,10 +3869,16 @@ namespace {
+ 		// this is the first tracker response for this torrent
+ 		// instead of waiting one second for session_impl::on_tick()
+ 		// to be called, connect to a few peers immediately
+-		int conns = std::min(int(m_connect_boost_counter)
++		// WASM patch: all but 30 are kept for when somebody waits for the torrent, which is
++		// while it is watched, or has no file list yet. One peer in ten answers, so of 30
++		// there was often none that sends, and the next were called two seconds later
++		bool const waited_for = m_stay_connected || !valid_metadata();
++		int const kept = waited_for ? 0
++			: std::max(0, settings().get_int(settings_pack::torrent_connect_boost) - 30);
++		int conns = std::min(int(m_connect_boost_counter) - kept
+ 			, settings().get_int(settings_pack::connections_limit) - m_ses.num_connections());
+ 
+-		if (conns == 0) return;
++		if (conns <= 0) return;
+ 
+ 		// if we don't know of any peers
+ 		if (!m_peer_list) return;
+@@ -3914,8 +3920,9 @@ namespace {
+ 			{
+ 				// increase m_ses.m_boost_connections for each connection
+ 				// attempt. This will be deducted from the connect speed
+-				// the next time session_impl::on_tick() is triggered
+-				m_ses.inc_boost_connections();
++				// the next time session_impl::on_tick() is triggered.
++				// WASM patch: not where somebody waits, or nobody more is called for seconds
++				if (!waited_for) m_ses.inc_boost_connections();
+ 				update_want_peers();
+ 			}
+ 		}

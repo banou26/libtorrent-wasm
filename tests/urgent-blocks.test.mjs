@@ -5,6 +5,7 @@
 // And as it waits behind all that its peer was asked for before, slow start is short while a piece is overdue (patch 0029).
 // A free slot of a peer is given the urgent pieces in the order of their deadlines, before anything else (patch 0032).
 // What a peer owes that sent nothing for a second is asked of the best other one (patch 0035).
+// A read that waits for a piece never puts it later than its window has it (patch 0036).
 
 import assert from 'node:assert/strict'
 import path from 'node:path'
@@ -69,6 +70,8 @@ const setup = async (t, size, length) => {
     },
     hurry: (piece) => session.setPieceDeadline(handle, piece, 0),
     read: (piece) => session.setStreamWindow(handle, [piece * pieceLength, size - 1].map((offset) => ({ fileIndex: 0, offset })), { windowPieces: 40, deadlineStepMs: 100 }),
+    /** A read of one byte of a piece, which waits for all of it. */
+    waitsFor: (piece, timeoutMs) => session.read(handle, 0, piece * pieceLength, 1, { timeoutMs }),
     done: () => session.status(handle)?.totalDone ?? 0,
     onOrder: async () => (await session.peers(handle)).reduce((blocks, peer) => blocks + peer.requestsInFlight, 0),
     held: (piece) => !!((session.bitfield(handle)?.pieces[piece >> 3] ?? 0) & (0x80 >> (piece & 7))),
@@ -139,6 +142,20 @@ for (const paced of [false, true]) test(`${paced ? 'a paced' : 'a'} peer is aske
   await waitFor('requests after the jump', () => peer.requests.length >= before + 24)
   const pieces = order(peer.requests.slice(before)).filter((piece) => piece !== last)
   assert.deepEqual(pieces.slice(0, 5), [120, 121, 122, 123, 124])
+})
+
+for (const then of ['goes on', 'sees the window planned again', 'is given up']) test(`the first piece of a window stays the first one when a read that waits for it ${then}`, async (t) => {
+  const { join, last, read, waitsFor } = await setup(t, 16 * MiB, 64 * 1024)
+  read(0)
+  await sleep(150)
+  const waiting = waitsFor(0, then === 'is given up' ? 50 : 60_000)
+  if (then === 'is given up') await assert.rejects(waiting)
+  // the test may end before the piece is here
+  else waiting.catch(() => {})
+  if (then === 'sees the window planned again') read(0)
+  const peer = await join(400_000)
+  await waitFor('its first requests', () => peer.requests.length >= 24)
+  assert.deepEqual(order(peer.requests).slice(0, 5), [0, last, 1, 2, 3])
 })
 
 test('the urgent blocks of a peer that fell silent are asked of a busy one within two looks', async (t) => {

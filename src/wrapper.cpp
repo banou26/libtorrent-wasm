@@ -705,6 +705,8 @@ LT_API int lt_session_create() {
   // the receive bound of a peer stream is sized from this number (STREAM_MAX_RECV_QUEUE, src/index.ts)
   sp.set_int(lt::settings_pack::max_out_request_queue, 5000);
   sp.set_int(lt::settings_pack::connections_limit, 500);
+  // the people called the moment a tracker names them, 70 of them only while somebody waits for the torrent (patch 0037)
+  sp.set_int(lt::settings_pack::torrent_connect_boost, 100);
   sp.set_int(lt::settings_pack::peer_timeout, 240);
   // 30, not the old 120: a peer that stops delivering blocks it already holds is the thing that
   // strands the first pieces of a file. Measured on a well-seeded 1080p MKV, pieces 0-2 took over
@@ -1306,13 +1308,15 @@ LT_API int lt_torrent_set_download_limit(std::uint32_t id, std::int32_t bytes_pe
 }
 
 // `keep` leaves the requests that are out alone. Without it, the first deadline of a torrent that has none makes
-// libtorrent cancel every request for a piece without one, at every peer.
-LT_API int lt_torrent_set_piece_deadline(std::uint32_t id, std::int32_t piece, std::int32_t deadline_ms, int keep) {
+// libtorrent cancel every request for a piece without one, at every peer. With `not_later`, a piece that is due
+// earlier stays so.
+LT_API int lt_torrent_set_piece_deadline(std::uint32_t id, std::int32_t piece, std::int32_t deadline_ms, int keep, int not_later) {
   if (!g_session) return -1;
   auto* h = lookup_handle(id);
   if (!h || !h->is_valid()) return -1;
   h->set_piece_deadline(lt::piece_index_t{piece}, deadline_ms,
-                        keep ? lt::torrent_handle::keep_requests : lt::deadline_flags_t{});
+                        (keep ? lt::torrent_handle::keep_requests : lt::deadline_flags_t{})
+                        | (not_later ? lt::torrent_handle::not_later : lt::deadline_flags_t{}));
   return 0;
 }
 

@@ -976,8 +976,10 @@ export class Session {
     if (!this.hasPieces(handle, p0, p1)) {
       const deadlineMs = opts.deadlineMs === undefined ? 0 : opts.deadlineMs
       if (deadlineMs !== null) {
+        // never later than it is due: urgent pieces are asked for in the order of their deadlines, so "now", said again a
+        // moment after the window did, put the very piece this waits for behind the rest of that window
         const keep = Number(this.goesOn(handle, p0))
-        for (let p = p0; p <= p1; p++) this.mod._lt_torrent_set_piece_deadline(handle, p, deadlineMs, keep)
+        for (let p = p0; p <= p1; p++) this.mod._lt_torrent_set_piece_deadline(handle, p, deadlineMs, keep, 1)
         this.retainDeadlines(handle, p0, p1)
       }
       this.mod._lt_torrent_post_status(handle)
@@ -1063,7 +1065,7 @@ export class Session {
     // the ladder is the streaming half of this call, and a bulk transfer wants only the priorities:
     // see `deadlines` for what a deadline costs when nothing is waiting on a clock
     if (opts.deadlines !== false) {
-      for (const [piece, ms] of ladder) this.mod._lt_torrent_set_piece_deadline(handle, piece, ms, Number(goesOn))
+      for (const [piece, ms] of ladder) this.mod._lt_torrent_set_piece_deadline(handle, piece, ms, Number(goesOn), 0)
     }
     this.noteWindow(handle, opts.deadlines !== false ? ladder : undefined)
     // the clear above took the in-flight reads' deadlines with it
@@ -1141,7 +1143,7 @@ export class Session {
     this.noteWindow(handle)
     this.mod._lt_torrent_clear_piece_deadlines(handle)
     this.prioritizePieces(handle, prios)
-    for (let p = p0; p <= p1; p++) this.mod._lt_torrent_set_piece_deadline(handle, p, (p - p0) * DEFAULT_DEADLINE_STEP_MS, 0)
+    for (let p = p0; p <= p1; p++) this.mod._lt_torrent_set_piece_deadline(handle, p, (p - p0) * DEFAULT_DEADLINE_STEP_MS, 0, 0)
     this.reissueReadDeadlines(handle)
   }
 
@@ -1227,7 +1229,7 @@ export class Session {
   }
 
   setPieceDeadline(handle: number, piece: number, deadlineMs: number) {
-    this.mod._lt_torrent_set_piece_deadline(handle, piece, deadlineMs, 0)
+    this.mod._lt_torrent_set_piece_deadline(handle, piece, deadlineMs, 0, 0)
   }
 
   /** Drops EVERY deadline on the torrent and leaves those pieces at priority 1, not the default 4.
@@ -1416,7 +1418,8 @@ export class Session {
       const n = (refs.get(p) ?? 0) - 1
       if (n > 0) { refs.set(p, n); continue }
       refs.delete(p)
-      // only once no other in-flight read still wants it
+      // neither an in-flight read nor the window still wants it
+      if (this.windows.get(handle)?.has(p)) continue
       this.mod._lt_torrent_reset_piece_deadline(handle, p)
       // retiring a deadline drops the piece to priority 1, the same demotion a clear does, so put
       // back whatever the plan wanted it at or an abandoned read quietly deprioritizes its range
@@ -1430,7 +1433,7 @@ export class Session {
   private reissueReadDeadlines(handle: number, keep = false) {
     const refs = this.deadlineRefs.get(handle)
     if (!refs) return
-    for (const piece of refs.keys()) this.mod._lt_torrent_set_piece_deadline(handle, piece, 0, Number(keep))
+    for (const piece of refs.keys()) this.mod._lt_torrent_set_piece_deadline(handle, piece, 0, Number(keep), 1)
   }
 
   /** Ask the engine to post a fresh status update (→ state_update record). */

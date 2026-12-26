@@ -415,18 +415,17 @@ test('a parked read resolves once the pieces land', async () => {
   } finally { session.destroy() }
 })
 
-test('an abandoned read puts back the priority it had, it does not leave the range demoted', async () => {
+test('an abandoned read leaves its window alone, and a piece past it gets the priority back that it had', async () => {
   // retiring a deadline drops the piece to priority 1 inside libtorrent, so the release path has to
   // restore the plan or every timed-out read quietly deprioritizes the range it wanted most
   const { mod, session } = await setup()
   try {
     session.setStreamWindow(1, [{ fileIndex: 0, offset: 0 }], { windowPieces: 4 })
     mod.calls.length = 0
-    await assert.rejects(session.read(1, 0, 0, 2048, { timeoutMs: 20 }), /did not arrive/)
-    const restored = mod.calls.find((c) => c.name === 'prioritize_list')
-    assert.ok(restored, 'the reset has to be followed by a priority restore')
-    assert.deepEqual(restored.args[1], [
-      { piece: 0, priority: PRIORITY.top }, { piece: 1, priority: PRIORITY.top },
+    await assert.rejects(session.read(1, 0, 3 * 1024, 2048, { timeoutMs: 20 }), /did not arrive/)
+    assert.deepEqual(mod.calls.filter((c) => c.name === 'reset_deadline').map((c) => c.args[1]), [4])
+    assert.deepEqual(mod.calls.filter((c) => c.name === 'prioritize_list').map((c) => c.args[1]), [
+      [{ piece: 4, priority: PRIORITY.normal }],
     ], 'restored to what the window planned, not to a bare default')
   } finally { session.destroy() }
 })
