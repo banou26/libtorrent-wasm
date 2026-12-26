@@ -247,8 +247,8 @@ addToLibrary({
      * Handlers for a listening server, guarded on identity so a replaced server's late events
      * cannot reach the state that now owns its successor. Shared by listen() and the reopen.
      */
-    wireListener(st, server) {
-      const mine = () => st.server === server
+    wireListener(st, server, reservedPort) {
+      const mine = () => !st.closed && st.server === server
       server.on('connection', (sock) => {
         if (!mine()) { try { sock.destroy() } catch (e) {} ; return }
         FKN.queueAccepted(st, sock)
@@ -261,18 +261,18 @@ addToLibrary({
       server.on('close', () => { if (mine()) FKN.listenFailed(st, 'close') })
       server.on('listening', () => {
         if (!mine()) return
+        let a
+        try { a = server.address() } catch {}
+        // A late answer must name the same port, just as during the reservation.
+        if (reservedPort && a?.port !== reservedPort) { FKN.stopListener(st); return }
         st.listening = true
         st.authRequired = false
         st.authPort = 0
         // a healed acceptor starts its backoff over, so a later drop is not punished for this one
         st.listenReopenAttempts = 0
         st.outageAt = null
-        // getsockname answers from here, so it has to name the port that is really held
-        try {
-          const a = server.address()
-          if (a) { st.localAddr = a.address; st.localPort = a.port; st.localFamily = a.family }
-          if (st.homePort == null) st.homePort = st.localPort
-        } catch (e) {}
+        if (a) { st.localAddr = a.address; st.localPort = a.port; st.localFamily = a.family }
+        if (st.homePort == null) st.homePort = st.localPort
       })
     },
 
@@ -411,11 +411,22 @@ addToLibrary({
       catch (e) { FKN.listenFailed(st, 'listen-threw', e) }
     },
 
-    // A listener's error or close. A re-ask from parkListen that named a port and was refused for
-    // another reason asks for any port at once; any other failure but the account refusal reopens.
+    // Detach first so the close event cannot start the next attempt.
+    stopListener(st) {
+      const server = st.server
+      st.server = null
+      st.listening = false
+      st.authRequired = false
+      st.authPort = 0
+      try { server?.close() } catch {}
+    },
+
+    // A device refusal ends the request. For a signed-in account, a port that was
+    // taken while the listener waited for sign-in can be replaced at once.
     listenFailed(st, why, err) {
       if (st.closed || st.listenReopening) return
       st.listening = false
+      if (FKN.host?.deviceListenRefused?.(err)) return FKN.stopListener(st)
       if (FKN.host?.listenNeedsAccount?.(err)) FKN.parkListen(st)
       else if (st.authPort) { st.authPort = 0; FKN.relisten(st, 0) }
       else { st.authRequired = false; FKN.reopenListen(st, why, err) }
@@ -893,7 +904,8 @@ addToLibrary({
     const pre = FKN.prebound
     st.kind = 'tcp-listen'
     st.acceptQueue = []
-    // the reservation's own listen was refused for want of an account, and one asked now would be too
+    // A device refusal lasts for this session. An account can arrive later.
+    if (pre?.refused) return 0
     if (pre?.authRequired) { FKN.parkListen(st); return 0 }
     const adopt = !!(pre && pre.server && !pre.serverTaken && st.pendingBindPort === pre.port)
     const server = adopt ? pre.server : FKN.net.createServer()
@@ -907,11 +919,13 @@ addToLibrary({
       pre.adopted = true
       backlog = pre.backlog.splice(0)
     }
-    FKN.wireListener(st, server)
+    FKN.wireListener(st, server, adopt && pre.pending ? pre.port : 0)
     // through queueAccepted like any other, so a parked socket is snapshotted the same way; theirs
     // resolved long ago, so each takes the synchronous path
     for (const sock of backlog) FKN.queueAccepted(st, sock)
     if (adopt) {
+      // The handlers above will see the answer. A second listen would ask the person twice.
+      if (pre.pending) return 0
       // Already listening. Calling listen() again would ask the relay for a port this very socket
       // is holding, which it would refuse, and the granted address is the truth to report onward.
       // 'listening' fired before this fd existed, so wireListener's handler will never run for it
@@ -972,7 +986,7 @@ addToLibrary({
       if (r.fin) return 0
       return -FKN.err.AGAIN
     }
-    let need = Math.min(len, r.total)
+    const need = Math.min(len, r.total)
     let written = 0
     while (written < need && r.chunks.length) {
       const chunk = r.chunks[0]

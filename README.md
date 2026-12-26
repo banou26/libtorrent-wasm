@@ -263,6 +263,21 @@ TCP transfer, resume saves, storage writes in flight, an HTTP announce, name
 lookups answered late or never, the DHT, a stream peer, a file check, and a
 session never ticked. `tests/session-destroy.test.mjs` pins it.
 
+## Starting while a listener waits for permission
+
+By default `createSession` reserves a UDP port and asks to listen on the same
+number over TCP. A quick port clash still draws a fresh pair. After 250 ms
+the session takes over the outstanding request. Downloads and outgoing
+connections work while the person decides. A later yes opens TCP on that
+same port. A device refusal leaves UDP running and ends the request for
+this session. Destroying the session cancels a pending request.
+
+Use `session.reachable().listeners` to check each transport. `portOpen`
+can be true while only UDP is ready. When calling `reserveListenPort`
+directly, `pending` means the TCP listener has yet to receive its answer.
+On versions of FKN Desktop that offer a permission prompt, use
+`@fkn/lib` 0.9.108 or later so closing the server cancels the prompt.
+
 ## When the relay goes away
 
 A relay that restarts, or a connection to it that drops, ends the engine's UDP

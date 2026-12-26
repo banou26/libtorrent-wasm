@@ -82,7 +82,7 @@ export interface LtModule {
 export type LtModuleFactory = (init?: Partial<{ fkn: FknHost; wasmBinary: ArrayBuffer }>) => Promise<LtModule>
 
 /**
- * A TCP listener and a UDP socket the host bound on the relay, on the same port number, before the
+ * A TCP listener and a UDP socket the host requested on the same port number before the
  * session existed. The shim adopts both instead of binding its own, which is what lets libtorrent
  * announce a port that something is actually listening on. `backlog` parks connections that arrive
  * between the reservation and the adoption; `adopted` stops the reservation's own handler once the
@@ -91,15 +91,18 @@ export type LtModuleFactory = (init?: Partial<{ fkn: FknHost; wasmBinary: ArrayB
 export interface PreboundSockets {
   port: number
   /**
-   * Null when the paired TCP bind lost its draw. The announce is then anchored on the UDP port
-   * alone, which still reaches every peer that dials uTP (all of them try it first), and inbound
-   * TCP is dark for the session exactly as it was before any of this.
+   * The TCP server, possibly still waiting for permission. Null if the host refused it.
+   * Peers can reach the UDP port over uTP either way.
    */
-  server: any | null
+  server: any
   udp: any
   backlog: any[]
   /** The TCP listen was refused for want of a signed-in account, so the shim waits for one rather than asking at startup. */
   authRequired?: boolean
+  /** The listener has yet to receive its answer. Only UDP is ready. */
+  pending?: boolean
+  /** The host declined incoming TCP connections on this device. */
+  refused?: boolean
   adopted?: boolean
   serverTaken?: boolean
   udpTaken?: boolean
@@ -165,6 +168,8 @@ export interface FknHost {
   takeStream?: (address: string) => PeerStreamSocket | undefined
   /** Set by createSession: whether a listen error is the relay refusing it for want of a signed-in account. */
   listenNeedsAccount?: (err: unknown) => boolean
+  /** Whether this device declined incoming connections for the whole app. */
+  deviceListenRefused?: (err: unknown) => boolean
   /** Turn on the transport and tick traces. Off by default: they run to hundreds of
    *  lines a minute on an ordinary download. */
   debug?: boolean

@@ -28,10 +28,9 @@ export interface SessionOptions {
    *  transport and noise everywhere else. */
   debug?: boolean
   /**
-   * Reserve a real listen port before starting the session, so the port the engine announces is one
-   * peers can actually reach. On by default; it costs two relay round trips, overlapped with the
-   * WASM load. Set false to skip the round trips: the port the UDP socket is granted is announced
-   * once it is known, and inbound TCP stays dark.
+   * Reserve a UDP port and ask for TCP on the same number. On by default. If TCP needs a
+   * person's permission, the session runs on UDP while they decide. Set false to start without
+   * a reservation and announce the port once the host grants it to the UDP socket.
    */
   reserveListenPort?: boolean
   /**
@@ -274,10 +273,8 @@ export interface Reachability {
   lastInbound: InboundPeer | null
   /**
    * The port announced to trackers and the DHT, or null while there is none. It starts as the port
-   * reserved on the relay for this session, on both TCP and UDP, or without a reservation as the one
-   * the udp socket is granted later, and follows that socket when a reopen lands it on another
-   * number. It is distinct from `listening`, which only reports what libtorrent believes, and from
-   * `listeners`, which reports what is actually bound.
+   * the UDP socket is granted, either before startup or later, and follows that socket if it
+   * moves. `listening` reports what libtorrent believes and `listeners` what is actually bound.
    */
   port: number | null
   /**
@@ -1882,6 +1879,7 @@ export class Session {
 }
 
 const RESERVE_TIMEOUT_MS = 8000
+const RESERVE_ATTEMPTS = 4
 
 /**
  * Whether a listen was refused because the relay session has no signed-in account (WebVPN's
@@ -1895,112 +1893,90 @@ const listenNeedsAccount = (err: any): boolean =>
 
 const shut = (s: any) => { try { s?.close() } catch { /* already gone */ } }
 
-/**
- * Bind one socket and hand it back once it is listening, or null on refusal or silence, after
- * telling `refused` the error, if there was one.
- *
- * `settled` is what makes the hand-off safe. The 'error' listener stays attached to a socket that
- * succeeds, and errors are ordinary later in its life (a dropped tunnel arrives as one), so without
- * the guard this closes a socket the shim has already adopted and is relying on.
- */
-const bindOne = (
-  make: () => any, start: (s: any) => void, refused?: (err: unknown) => void,
-): Promise<any | null> => new Promise(resolve => {
-  // A host that cannot make this kind of socket is the no-reservation case, not an error: unit
-  // tests hand in stub net/dgram objects, and the engine is expected to start anyway.
-  let sock: any
-  try { sock = make() } catch { resolve(null); return }
-  if (!sock || typeof sock.on !== 'function') { resolve(null); return }
+// A device's refusal applies to the app, whatever port it asks for. Only the message crosses the broker.
+const deviceListenRefused = (err: any): boolean =>
+  err?.message === 'Incoming connections on this device were not allowed'
+  || err?.message === 'Incoming connections on this device are unavailable'
+
+// A socket may lose its address between the bind and the event that reports it.
+const boundPort = (socket: any): number | undefined => {
+  try { return socket.address?.()?.port } catch { return undefined }
+}
+
+const reserveUdp = (dgram: any): Promise<PreboundSockets | null> => new Promise(resolve => {
+  let udp: any
+  try { udp = dgram.createSocket({ type: 'udp4' }) } catch { resolve(null); return }
+  if (typeof udp?.on !== 'function') { resolve(null); return }
   let settled = false
-  const fail = (err?: unknown) => {
+  const finish = (port?: number) => {
     if (settled) return
     settled = true
     clearTimeout(timer)
-    shut(sock)
-    refused?.(err)
-    resolve(null)
+    if (!port) shut(udp)
+    resolve(port ? { port, udp, server: null, backlog: [], adopted: false } : null)
   }
-  const timer = setTimeout(fail, RESERVE_TIMEOUT_MS)
-  sock.on('listening', () => {
-    if (settled) return
-    settled = true
+  const timer = setTimeout(finish, RESERVE_TIMEOUT_MS)
+  udp.on('listening', () => finish(boundPort(udp)))
+  udp.on('error', () => finish())
+  udp.on('close', () => finish())
+  try { udp.bind(0, '0.0.0.0') } catch { finish() }
+})
+
+// Give a port clash one ordinary tick to come back, so we can still draw a fresh pair.
+// After that the session takes over the same listen, even if the person answers minutes later.
+const pairTcp = (net: any, pre: PreboundSockets): Promise<void> => new Promise(resolve => {
+  let server: any
+  try { server = net.createServer() } catch { resolve(); return }
+  if (typeof server?.on !== 'function') { resolve(); return }
+  pre.server = server
+  pre.pending = true
+  const timer = setTimeout(resolve, 250)
+  const finish = (ok: boolean, error?: unknown) => {
+    pre.pending = false
+    if (pre.adopted || !pre.server) return
     clearTimeout(timer)
-    resolve(sock)
+    if (!ok) {
+      pre.server = null
+      pre.authRequired = listenNeedsAccount(error)
+      pre.refused = deviceListenRefused(error)
+      shut(server)
+    }
+    resolve()
+  }
+  server.on('connection', (socket: any) => {
+    if (pre.adopted) return
+    if (pre.server) pre.backlog.push(socket)
+    else socket.destroy()
   })
-  sock.on('error', fail)
-  try { start(sock) } catch (e) { fail(e) }
+  server.on('listening', () => finish(boundPort(server) === pre.port))
+  server.on('error', (err: unknown) => finish(false, err))
+  server.on('close', () => finish(false))
+  try { server.listen(pre.port, '0.0.0.0') } catch (err) { finish(false, err) }
 })
 
 /**
- * Bind a TCP listener and a UDP socket on one shared port number, before the session exists.
- *
- * This is what makes the announced port real. libtorrent snapshots a listen socket's endpoint from
- * getsockname between bind and listen and never refreshes it, and the shim's bind is asynchronous,
- * so the port has to be known up front or it can never be announced. Reserving it here and having
- * the shim adopt these exact sockets closes that gap.
- *
- * UDP is bound first, on port 0, and TCP then asks for the number the relay granted. That order is
- * deliberate: the UDP socket carries uTP and the DHT, and the DHT's implied_port makes storing nodes
- * record the port our datagrams actually came from, so matching TCP to UDP means every route to us,
- * tracker, PEX and DHT alike, names one working port. TCP and UDP are separate port spaces, so the
- * match usually lands first try; when it does not, a fresh pair is drawn.
+ * Reserve the UDP port used for uTP and the DHT, and request the same number on TCP.
+ * A quick TCP port clash gets another draw. A pending listen stays open for the session
+ * to adopt. A refusal that applies to every port leaves UDP available on its own.
  */
-export async function reserveListenPort(
-  net: any, dgram: any, attempts = 4,
+export function reserveListenPort(
+  net: any, dgram: any, attempts = RESERVE_ATTEMPTS,
 ): Promise<PreboundSockets | null> {
-  try {
-    return await reserve(net, dgram, attempts)
-  } catch {
-    // Never let a reservation failure stop a session from starting. Without one the engine runs on
-    // the placeholder port with ephemeral relay sockets, which is where it was before any of this.
-    return null
-  }
+  return reserve(net, dgram, attempts)
 }
 
-async function reserve(
-  net: any, dgram: any, attempts: number,
-): Promise<PreboundSockets | null> {
+async function reserve(net: any, dgram: any, attempts: number, loading?: Promise<LtModule>): Promise<PreboundSockets | null> {
   for (let attempt = 0; attempt < attempts; attempt++) {
-    const udp = await bindOne(
-      () => dgram.createSocket({ type: 'udp4' }),
-      s => s.bind(0, '0.0.0.0'),
-    )
-    // a refused or silent ephemeral bind means the relay is not granting anything, so stop asking
-    if (!udp) return null
-
-    const port: number | undefined = udp.address?.()?.port
-    if (!port) { shut(udp); return null }
-
-    let refusal: unknown
-    const server = await bindOne(
-      () => net.createServer(),
-      s => s.listen(port, '0.0.0.0'),
-      err => { refusal = err },
-    )
-    // The relay's contract is bind-exactly-or-fail, so a third answer would put the announce back to
-    // being a fiction; treat a mismatch exactly like a refusal.
-    const granted: number | undefined = server ? server.address?.()?.port : undefined
-    const matched = !!server && granted === port
-    if (server && !matched) shut(server)
-
-    // TCP must never veto UDP. The UDP socket is the one that carries uTP and the DHT, and peers
-    // dial uTP first (libtorrent assumes every peer supports it), so an announce anchored on a UDP
-    // port we really hold is most of the value even with no TCP listener at all. Redraw while there
-    // are attempts left, but on the last one keep the UDP socket and give up only on TCP.
-    if (!matched) {
-      // refused on every port until the person signs in, so a redraw would only ask again
-      if (listenNeedsAccount(refusal)) return { port, server: null, udp, backlog: [], adopted: false, authRequired: true }
-      if (attempt < attempts - 1) { shut(udp); continue }
-      return { port, server: null, udp, backlog: [], adopted: false }
+    const pre = await reserveUdp(dgram)
+    if (!pre) return null
+    // A failed module load must never leave a permission question behind.
+    if (loading) {
+      try { await loading } catch { shut(pre.udp); return null }
+      if (boundPort(pre.udp) !== pre.port) { shut(pre.udp); return null }
     }
-
-    const reservation: PreboundSockets = { port, server, udp, backlog: [], adopted: false }
-    // Peers cannot know about us before the first announce, so this should stay empty. It is kept
-    // because the cost is one array and the alternative is dropping a real peer on the floor.
-    server.on('connection', (sock: any) => {
-      if (!reservation.adopted) reservation.backlog.push(sock)
-    })
-    return reservation
+    await pairTcp(net, pre)
+    if (pre.server || pre.authRequired || pre.refused || attempt === attempts - 1) return pre
+    shut(pre.udp)
   }
   return null
 }
@@ -2049,33 +2025,30 @@ export async function createSession(options: SessionOptions): Promise<Session> {
     debug: options.debug ?? false,
     dnsLookup: options.dnsLookup,
     listenNeedsAccount,
+    deviceListenRefused,
   }
-  // started before the module is awaited so the two relay round trips overlap the wasm load
-  const reserving = options.reserveListenPort === false
-    ? Promise.resolve(null)
-    : reserveListenPort(options.net, options.dgram)
-
-  const mod: LtModule = await factory({ fkn: host })
-  // Before the Session constructor, which creates the session and is itself one of the things that traces.
-  mod._lt_set_log(options.debug ? 1 : 0)
-
-  // Read by the shim at init(), which runs on the first socket() inside _lt_session_create, so
-  // mutating the host object after the factory and before the constructor is in time.
+  // Bind UDP while the module loads. Only a working engine may ask the person about TCP.
+  const loading = factory({ fkn: host })
+  const reserving = options.reserveListenPort === false ? null : reserve(options.net, options.dgram, RESERVE_ATTEMPTS, loading)
+  const mod = await loading
+  // The shim reads host.prebound on its first socket, after the module loads.
   const prebound = await reserving
-  if (prebound) {
-    host.prebound = prebound
-    // independent of prebound.server: a UDP-only reservation still makes the announced port real
-    mod._lt_set_listen_port(prebound.port)
-    if (!prebound.server && options.debug) {
-      console.warn(`[fkn] reserved udp ${prebound.port} but no matching tcp listener: inbound uTP works, inbound TCP is dark`)
-    }
-  } else if (options.debug) {
-    console.warn('[fkn] nothing reserved: the announced port is not one anyone can reach')
-  }
-
-  let session: Session
   try {
-    session = new Session(mod, options)
+    mod._lt_set_log(options.debug ? 1 : 0)
+    if (prebound) {
+      host.prebound = prebound
+      // independent of prebound.server: a UDP-only reservation still makes the announced port real
+      mod._lt_set_listen_port(prebound.port)
+      if (!prebound.server && options.debug) {
+        console.warn(`[fkn] reserved udp ${prebound.port} but no matching tcp listener: inbound uTP works, inbound TCP is dark`)
+      }
+    } else if (options.debug) {
+      console.warn('[fkn] nothing reserved: the announced port is not one anyone can reach')
+    }
+
+    const session = new Session(mod, options)
+    session.setReservedPort(prebound?.port ?? null)
+    return session
   } catch (e) {
     // The reservation holds two relay sockets. Once adopted they live in the shim's fd table and
     // teardown closes them, but a session that never got built never adopted anything, so they
@@ -2083,6 +2056,4 @@ export async function createSession(options: SessionOptions): Promise<Session> {
     if (prebound && !prebound.adopted) { shut(prebound.server); shut(prebound.udp) }
     throw e
   }
-  session.setReservedPort(prebound ? prebound.port : null)
-  return session
 }
