@@ -3,7 +3,7 @@
 // vite-plus bump keeps installing the previous runner. This repo had no vitest pin and carried the
 // vulnerable vitest 4.1.10 (GHSA-82fw-gwwq-j7x9) under vite-plus 0.2.4 until 2026-09-24.
 //
-// Reads package.json and package-lock.json only, never node_modules, so it runs from git alone.
+// Reads the manifests and build configuration, so it runs from git alone.
 
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -54,4 +54,11 @@ test('one vitest is installed, and every @vitest package is at the pinned versio
     .map(([path, entry]) => `${path}@${entry.version}`)
   assert.deepEqual(off, [])
   assert.equal(copies.filter(([path]) => path.endsWith('node_modules/vitest')).length, 1)
+})
+
+test('editing a JavaScript library passed to Emscripten triggers a relink', () => {
+  const cmake = readFileSync(join(root, 'CMakeLists.txt'), 'utf8')
+  const inputs = [...cmake.matchAll(/"--js-library=([^"]+)"/g)].map(match => match[1])
+  assert.ok(inputs.length)
+  for (const input of inputs) assert.ok(cmake.includes(`LINK_DEPENDS "${input}"`), `missing link dependency for ${input}`)
 })

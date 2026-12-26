@@ -128,6 +128,7 @@ endif()
 option(DEBUG_NAMES "Keep WASM imports unmangled (diagnostic)" ON)
 
 # ----- Emscripten link flags ------------------------------------------------
+set(FKN_LIBRARY "${CMAKE_CURRENT_SOURCE_DIR}/src/library_fkn.js")
 set(EM_LINK_FLAGS
   # Standalone module, importable as ES module from a worker.
   "-sMODULARIZE=1"
@@ -159,7 +160,7 @@ set(EM_LINK_FLAGS
   "-sEXPORTED_RUNTIME_METHODS=['HEAPU8','HEAP32','HEAPU32','HEAP16','HEAPU16','UTF8ToString','stringToNewUTF8','lengthBytesUTF8']"
 
   # Our JS library: socket syscalls + disk bridge.
-  "--js-library=${CMAKE_CURRENT_SOURCE_DIR}/src/library_fkn.js"
+  "--js-library=${FKN_LIBRARY}"
   # the wasm exception instructions: no JS invoke_* wrapper around every call that can throw
   "-fwasm-exceptions"
 )
@@ -181,6 +182,7 @@ set_target_properties(libtorrent PROPERTIES
   OUTPUT_NAME "libtorrent"
   SUFFIX ".js"
   LINK_FLAGS "${EM_LINK_FLAGS_STR}"
+  LINK_DEPENDS "${FKN_LIBRARY}"
   # Drop the .{js,wasm} pair into dist/ at the repo root (matches the
   # libav-wasm convention; copy-wasm later moves them into build/).
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/dist"
