@@ -670,6 +670,9 @@ export const webtorrentPeers = (session: SwarmSession, options: WebtorrentPeersO
       changed()
     }
     leave(t, wanted)
+    // It had all it wanted, so it offered to nobody, and now it wants more: the next episode of a folder, in an engine that
+    // just started. The next announce is a minute or two away.
+    if (seeding(t.view) && !seeding(view)) for (const announcing of t.announcing.values()) announcing.nextAt = 0
     // Only now: `stopped` to a tracker that is left carries the figures of the read before, so a passed tracker
     // is not told the size of a magnet whose metadata has just said private.
     t.view = view

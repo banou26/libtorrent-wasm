@@ -251,6 +251,22 @@ test('a seed makes no offers where nobody downloads, and answers the ones it is 
   assert.equal(r.session.streamsOf(1).length, 1)
 })
 
+test('a torrent that had all it wanted asks its tracker at once when it wants more, and offers', async t => {
+  const r = rig(t)
+  r.tracker.phantoms = { complete: 2, incomplete: 0 }
+  await r.start(1, { left: 0 })
+  await advance(t, 10 * SECOND)
+  assert.equal(r.offered(1).length, 0)
+  // the next episode of the folder is opened
+  r.session.set(1, { left: 20_000_000 })
+  await advance(t, 2 * SECOND)
+  assert.deepEqual(r.offered(1).map(message => [message.left, message.offers.length]), [[20_000_000, 2]])
+  // once, not for as long as it wants something
+  await advance(t, 40 * SECOND)
+  assert.equal(r.plain(1).length, 2)
+  assert.equal(r.offered(1).length, 1)
+})
+
 test('before the metadata is known left is 16 KiB, and the torrent offers like any download', async t => {
   const r = rig(t)
   r.tracker.phantoms = { complete: 2, incomplete: 0 }
