@@ -1,8 +1,8 @@
 // After a relay or tunnel switch the relay can refuse the port a reopen asks for in a way that never
-// changes on that session (a tunnel's public ports are its own), so the reopen takes any port at once,
+// changes on that session (a tunnel's public ports are its own), so the reopen asks for a new port,
 // binds the wildcard rather than an address the old tunnel gave it, and a udp socket that lands on
-// another port has the engine announce that one. Only an error's name and message cross @fkn/lib's
-// broker, so every refusal here is a WebVpnError with the relay's text and no code.
+// another port has the engine announce that one. The broker reports both busy and reserved TCP ports
+// as EADDRINUSE. UDP keeps the relay's text.
 
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -91,7 +91,7 @@ const rig = (t, family = 'IPv4') => {
   udp.socket.bind(HOME, '0.0.0.0')
   udp.bound = true
   const tcp = { kind: 'tcp-listen', family, nonblock: false, acceptQueue: [] }
-  FKN.newFd(tcp)
+  const tcpFd = FKN.newFd(tcp)
   FKN.relisten(tcp, HOME)
   advance(t, 30)
   assert.deepEqual([udp.localPort, tcp.localPort, udp.localAddr], [HOME, HOME, PUBLIC])
@@ -108,7 +108,7 @@ const rig = (t, family = 'IPv4') => {
   const healed = (st) => st.kind === 'udp' ? !st.dead : !!st.listening
   const heal = (st, ms = 10_000) => { for (let i = 0; i < ms / STEP && !healed(st); i++) t.mock.timers.tick(STEP) }
   const asked = (from, transport) => relay.asks.slice(from).filter((a) => a.transport === transport)
-  return { FKN, relay, calls, udp, tcp, drop, heal, healed, asked }
+  return { FKN, relay, calls, udp, tcp, tcpFd, drop, heal, healed, asked }
 }
 
 test('a reopen binds the wildcard, though the fd reports the tunnel\'s public address', (t) => {
@@ -179,6 +179,74 @@ test('udp: a host whose bind throws that the port is gone asks for any port at o
   const asks = r.asked(from, 'udp')
   assert.deepEqual(asks.map((a) => a.port), [HOME, 0])
   assert.ok(asks[1].at - asks[0].at <= 2 * STEP, `any port was asked for ${asks[1].at - asks[0].at} ms after the throw`)
+})
+
+const inUse = () => Object.assign(new Error('listen EADDRINUSE: address already in use 0.0.0.0:' + HOME), { code: 'EADDRINUSE' })
+
+for (const delay of [0, 50]) {
+  test(`tcp: follow the new UDP port when EADDRINUSE arrives ${delay ? 'after' : 'before'} the move`, (t) => {
+    const { relay, udp, tcp, drop, asked } = rig(t)
+    relay.refuse = (tr, port) => port !== HOME ? null
+      : tr === 'tcp' ? inUse() : refusal("the port is one of the relay's IP tunnels'")
+    const from = drop(udp)
+    // At 250 ms UDP asks for HOME. At 280 ms it is refused and at 320 ms the new port arrives.
+    advance(t, delay)
+    drop(tcp)
+    advance(t, 400 - delay)
+    assert.deepEqual(asked(from, 'udp').map(a => a.port), [HOME, 0])
+    assert.deepEqual(asked(from, 'tcp').map(a => a.port), [HOME, 50000])
+    assert.equal(tcp.listening, true)
+    assert.equal(tcp.localPort, udp.localPort)
+    advance(t, 2_500)
+    assert.equal(asked(from, 'tcp').length, 2, 'the old retry fired after the listener recovered')
+  })
+}
+
+test('tcp: EADDRINUSE without a UDP announcement takes a free port at once', (t) => {
+  const { FKN, relay, tcp, drop, asked } = rig(t)
+  FKN.announced = 0
+  relay.refuse = (tr, port) => port === HOME ? Object.assign(new Error('busy'), { code: 'EADDRINUSE' }) : null
+  const from = drop(tcp)
+  advance(t, 400)
+  assert.deepEqual(asked(from, 'tcp').map(a => a.port), [HOME, 0])
+  assert.equal(tcp.localPort, 45678)
+})
+
+test('tcp: a second EADDRINUSE on a free-port request backs off', (t) => {
+  const { FKN, relay, tcp, drop, asked } = rig(t)
+  FKN.announced = 0
+  relay.refuse = () => inUse()
+  const from = drop(tcp)
+  advance(t, 5_000)
+  const tries = asked(from, 'tcp')
+  assert.deepEqual(tries.map(a => a.port), [HOME, 0, HOME, 0, HOME, 0])
+  assert.ok(tries[2].at - tries[1].at >= 2_000)
+})
+
+test('tcp: a closed listener stays closed when the UDP port moves', (t) => {
+  const { FKN, relay, tcp, tcpFd, drop, asked } = rig(t)
+  relay.refuse = () => inUse()
+  const from = drop(tcp)
+  advance(t, 300)
+  FKN.closeFd(tcpFd)
+  FKN.announce(50000)
+  advance(t, 2_500)
+  assert.deepEqual(asked(from, 'tcp').map(a => a.port), [HOME])
+})
+
+test('tcp: EADDRINUSE keeps trying the announced port while the previous session holds it', (t) => {
+  const { relay, udp, tcp, drop, heal, asked } = rig(t)
+  relay.refuse = (tr, port) => port !== HOME ? null : tr === 'tcp' ? inUse() : refusal('the local address is taken')
+  const from = drop(tcp, udp)
+  advance(t, 30_000)
+  const tries = asked(from, 'tcp')
+  assert.ok(tries.length > 5)
+  assert.ok(tries.every(a => a.port === HOME))
+  relay.refuse = () => null
+  heal(udp)
+  heal(tcp)
+  assert.equal(tcp.listening, true)
+  assert.equal(tcp.localPort, HOME)
 })
 
 for (const transport of ['udp', 'tcp']) {

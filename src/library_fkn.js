@@ -178,6 +178,7 @@ addToLibrary({
       // marked before tearing it down, so the close handler reads this as the fd going away rather than an outage worth reopening for
       s.closed = true
       clearTimeout(s.authTimer)
+      clearTimeout(s.listenRetryTimer)
       FKN.closeState(s)
     },
 
@@ -305,15 +306,8 @@ addToLibrary({
       return home
     },
 
-    /**
-     * Whether a bind or listen refusal says the port it named can never be granted on this session,
-     * so the next ask takes any port at once. Only an error's name and message cross @fkn/lib's
-     * broker, so the texts are matched as written by @webvpn/client's stack
-     * (packages/client/src/stack), webvpn-server's tunnel ports (crates/webvpn-server/src/tunnel.rs),
-     * FKN's relay (horionsoftware/webvpn src/limits.rs) and the kernel's EADDRNOTAVAIL; a direct
-     * @webvpn/net or @webvpn/dgram host keeps Node's code. A port held by the old session reads
-     * 'Address already in use (os error 98)' or 'the local address is taken', and is kept instead.
-     */
+    // UDP and older brokers give the original text. Only a permanent refusal should skip
+    // the time allowed for the previous session to release the advertised port.
     portGone(err) {
       const m = String(err?.message)
       return FKN.PORT_GONE.includes(m) || m.startsWith('Cannot assign requested address')
@@ -356,6 +350,7 @@ addToLibrary({
     // the udp fd came up on `port`, which trackers and the DHT were not told or have forgotten: they are told now, and again
     announce(port) {
       FKN.announced = port
+      for (const st of FKN.fds.values()) st.retryOnMove?.(port)
       const tell = () => { Module._lt_session_set_external_port?.(port); FKN.scheduleTick() }
       clearTimeout(FKN.announceTimer)
       FKN.announceTimer = setTimeout(tell, FKN.ANNOUNCE_AGAIN_MS)
@@ -388,16 +383,31 @@ addToLibrary({
       st.listenReopening = true
       FKN.outage(st, err)
       st.listenReopenAttempts = (st.listenReopenAttempts || 0) + 1
-      const delay = FKN.reopenDelay(st, FKN.LISTEN_REOPEN_DELAYS, st.listenReopenAttempts, 'tcp listener', why)
-      setTimeout(() => {
+      // TCP reports EADDRINUSE for both a reserved port and a temporary conflict. Peers dial
+      // the UDP port, so follow a move immediately, whether UDP answered before or after TCP.
+      const busy = err?.code === 'EADDRINUSE' && st.asked
+      const moved = busy && st.asked !== FKN.announced
+      const delay = moved ? 0 : FKN.reopenDelay(st, FKN.LISTEN_REOPEN_DELAYS, st.listenReopenAttempts, 'tcp listener', why)
+      const retry = () => {
+        st.retryOnMove = null
         st.listenReopening = false
         if (st.closed || st.kind !== 'tcp-listen') return
+        if (busy && st.asked !== FKN.announced) st.anyPortNext = !FKN.announced
         FKN.relisten(st)
-      }, delay)
+      }
+      st.listenRetryTimer = setTimeout(retry, delay)
+      if (busy && delay) {
+        st.retryOnMove = (port) => {
+          if (port === st.asked) return
+          clearTimeout(st.listenRetryTimer)
+          retry()
+        }
+      }
     },
 
     // a fresh server under the fd, asking for `port`, or for keepPort's answer when none is given
     relisten(st, port) {
+      st.asked = 0
       const stale = st.server
       let server
       try { server = FKN.net.createServer() }
