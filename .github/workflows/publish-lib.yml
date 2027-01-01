@@ -38,7 +38,7 @@ jobs:
       # 24 or later. Node 22 holds a whole test FILE to --test-timeout, where 24 holds each test to it,
       # and four files of the suite run to 60 s or past it: on 22.23.4 `npm run test:ci` ends with
       # three or four of them cancelled, on 24.21.0 it passes.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -138,7 +138,7 @@ jobs:
 
       # NO registry-url: it writes an .npmrc pinning auth to an empty ${NODE_AUTH_TOKEN}, npm then skips the OIDC
       # exchange and the publish dies with an E404. No `cache` either: this job never installs.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           # setup-node 6 and later turn a cache on by themselves when package.json names npm in devEngines
