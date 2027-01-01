@@ -8,7 +8,7 @@
   },
   "dependencies": {
     "@fkn/lib": "file:../../../horionsoftware/fkn-client/lib",
-    "osra": "^0.4.2",
+    "osra": "^0.6.20",
     "ip-address": "^10.1.0"
   },
   "overrides": {
