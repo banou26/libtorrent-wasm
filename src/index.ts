@@ -46,6 +46,16 @@ export interface SessionOptions {
   /** Additional PEM-encoded CA certificate(s) trusted alongside the embedded root CA bundle for HTTPS trackers. */
   extraCaPem?: string
   /**
+   * Session-wide peer connection limit. Defaults to 500; positive values clamp to 10..2000,
+   * while 0 or negative resets to 500. {@link Session.setConnectionsLimit} changes it later.
+   */
+  connectionsLimit?: number
+  /**
+   * Optional preferred listen port (1024..65535) tried on the first reservation attempt for both
+   * UDP and TCP. Falls back to an ephemeral port (0) when busy or out of range.
+   */
+  preferredListenPort?: number
+  /**
    * Session-wide transfer ceilings in bytes per second, 0 or absent meaning no ceiling.
    *
    * Given here rather than set after construction so a stored preference is in force before the
@@ -620,6 +630,8 @@ export class Session {
     if (options.utpReceiveBufferBytes) mod._lt_set_utp_receive_buffer(options.utpReceiveBufferBytes)
     // before _lt_session_create, which is where the settings pack is built
     if (options.enableDht === false) mod._lt_set_dht(0)
+    else mod._lt_set_dht?.(1)
+    mod._lt_session_set_connections_limit?.(clampConnectionsLimit(options.connectionsLimit))
     if (options.extraCaPem) {
       const ptr = mod.stringToNewUTF8(options.extraCaPem)
       try { mod._lt_set_extra_ca_pem(ptr) } finally { mod._free(ptr) }
@@ -1214,6 +1226,16 @@ export class Session {
       clamp(upload),
       limitLocalPeers == null ? -1 : (limitLocalPeers ? 1 : 0),
     )
+  }
+
+  /** Enable or disable the DHT on a live session. */
+  setDhtEnabled(enabled: boolean) {
+    this.mod._lt_set_dht(enabled ? 1 : 0)
+  }
+
+  /** Session-wide peer connection limit; 0 or negative resets to 500, positive values clamp to 10..2000. */
+  setConnectionsLimit(limit: number) {
+    this.mod._lt_session_set_connections_limit?.(clampConnectionsLimit(limit))
   }
 
   /** Bytes per second, or 0 for unlimited. Per torrent, and separate from any relay-side metering. */
@@ -1903,23 +1925,32 @@ const boundPort = (socket: any): number | undefined => {
   try { return socket.address?.()?.port } catch { return undefined }
 }
 
-const reserveUdp = (dgram: any): Promise<PreboundSockets | null> => new Promise(resolve => {
+const DEFAULT_CONNECTIONS_LIMIT = 500
+const MIN_CONNECTIONS_LIMIT = 10
+const MAX_CONNECTIONS_LIMIT = 2000
+
+const clampConnectionsLimit = (limit?: number): number =>
+  limit == null || !Number.isFinite(limit) || limit <= 0
+    ? DEFAULT_CONNECTIONS_LIMIT
+    : Math.min(MAX_CONNECTIONS_LIMIT, Math.max(MIN_CONNECTIONS_LIMIT, Math.floor(limit)))
+
+const reserveUdp = (dgram: any, port = 0): Promise<PreboundSockets | null> => new Promise(resolve => {
   let udp: any
   try { udp = dgram.createSocket({ type: 'udp4' }) } catch { resolve(null); return }
   if (typeof udp?.on !== 'function') { resolve(null); return }
   let settled = false
-  const finish = (port?: number) => {
+  const finish = (bound?: number) => {
     if (settled) return
     settled = true
     clearTimeout(timer)
-    if (!port) shut(udp)
-    resolve(port ? { port, udp, server: null, backlog: [], adopted: false } : null)
+    if (!bound) shut(udp)
+    resolve(bound ? { port: bound, udp, server: null, backlog: [], adopted: false } : null)
   }
   const timer = setTimeout(finish, RESERVE_TIMEOUT_MS)
   udp.on('listening', () => finish(boundPort(udp)))
   udp.on('error', () => finish())
   udp.on('close', () => finish())
-  try { udp.bind(0, '0.0.0.0') } catch { finish() }
+  try { udp.bind(port, '0.0.0.0') } catch { finish() }
 })
 
 // Give a port clash one ordinary tick to come back, so we can still draw a fresh pair.
@@ -1960,14 +1991,21 @@ const pairTcp = (net: any, pre: PreboundSockets): Promise<void> => new Promise(r
  * to adopt. A refusal that applies to every port leaves UDP available on its own.
  */
 export function reserveListenPort(
-  net: any, dgram: any, attempts = RESERVE_ATTEMPTS,
+  net: any, dgram: any, attempts = RESERVE_ATTEMPTS, preferredPort?: number,
 ): Promise<PreboundSockets | null> {
-  return reserve(net, dgram, attempts)
+  return reserve(net, dgram, attempts, undefined, preferredPort)
 }
 
-async function reserve(net: any, dgram: any, attempts: number, loading?: Promise<LtModule>): Promise<PreboundSockets | null> {
+async function reserve(
+  net: any, dgram: any, attempts: number, loading?: Promise<LtModule>, preferredPort?: number,
+): Promise<PreboundSockets | null> {
+  const preferred = typeof preferredPort === 'number' && Number.isInteger(preferredPort)
+    && preferredPort >= 1024 && preferredPort <= 65535
+    ? preferredPort
+    : 0
   for (let attempt = 0; attempt < attempts; attempt++) {
-    const pre = await reserveUdp(dgram)
+    let pre = await reserveUdp(dgram, attempt === 0 ? preferred : 0)
+    if (!pre && attempt === 0 && preferred > 0) pre = await reserveUdp(dgram, 0)
     if (!pre) return null
     // A failed module load must never leave a permission question behind.
     if (loading) {
@@ -2029,7 +2067,9 @@ export async function createSession(options: SessionOptions): Promise<Session> {
   }
   // Bind UDP while the module loads. Only a working engine may ask the person about TCP.
   const loading = factory({ fkn: host })
-  const reserving = options.reserveListenPort === false ? null : reserve(options.net, options.dgram, RESERVE_ATTEMPTS, loading)
+  const reserving = options.reserveListenPort === false
+    ? null
+    : reserve(options.net, options.dgram, RESERVE_ATTEMPTS, loading, options.preferredListenPort)
   const mod = await loading
   // The shim reads host.prebound on its first socket, after the module loads.
   const prebound = await reserving

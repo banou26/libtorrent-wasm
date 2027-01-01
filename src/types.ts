@@ -29,6 +29,7 @@ export interface LtModule {
   _lt_alerts_clear(): void
 
   _lt_session_set_rate_limits(downloadBps: number, uploadBps: number, limitLocalPeers: number): void
+  _lt_session_set_connections_limit(limit: number): void
   _lt_session_set_reading(reading: number): void
   /**
    * Announce `port` to trackers and the DHT from now on, and at once, in place of the port the

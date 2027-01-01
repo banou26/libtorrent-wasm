@@ -568,10 +568,29 @@ LT_API void lt_set_utp_receive_buffer(std::int32_t bytes) {
 // data, real network latency, and an unbounded amount of run-to-run variance.
 // Measured on a two-seeder loopback swarm: one run reached metadata in 906 ms,
 // the next never reached it at all.
+static constexpr char const* kDhtBootstrapNodes =
+  "dht.libtorrent.org:25401,router.bittorrent.com:6881,"
+  "router.utorrent.com:6881,dht.transmissionbt.com:6881";
+
 static bool g_dht_enabled = true;
-// call before lt_session_create(); read once when the settings pack is built
 LT_API void lt_set_dht(int on) {
   g_dht_enabled = on != 0;
+  if (!g_session || !g_session->ses) return;
+  lt::settings_pack sp;
+  sp.set_bool(lt::settings_pack::enable_dht, g_dht_enabled);
+  sp.set_str(lt::settings_pack::dht_bootstrap_nodes,
+      g_dht_enabled ? kDhtBootstrapNodes : "");
+  g_session->ses->apply_settings(std::move(sp));
+}
+
+static constexpr std::int32_t kDefaultConnectionsLimit = 500;
+static std::int32_t g_connections_limit = kDefaultConnectionsLimit;
+LT_API void lt_session_set_connections_limit(std::int32_t limit) {
+  g_connections_limit = limit <= 0 ? kDefaultConnectionsLimit : std::clamp(limit, 10, 2000);
+  if (!g_session || !g_session->ses) return;
+  lt::settings_pack sp;
+  sp.set_int(lt::settings_pack::connections_limit, g_connections_limit);
+  g_session->ses->apply_settings(std::move(sp));
 }
 
 namespace libtorrent { namespace aux {
@@ -704,7 +723,7 @@ LT_API int lt_session_create() {
   // 5000: at 20 MiB/s and more, libtorrent's 3 s (request_queue_time) are about 4000 blocks of 16 KiB. An earlier 1500 was reached, which got peers snubbed because we could not keep them fed
   // the receive bound of a peer stream is sized from this number (STREAM_MAX_RECV_QUEUE, src/index.ts)
   sp.set_int(lt::settings_pack::max_out_request_queue, 5000);
-  sp.set_int(lt::settings_pack::connections_limit, 500);
+  sp.set_int(lt::settings_pack::connections_limit, g_connections_limit);
   // the people called the moment a tracker names them, 70 of them only while somebody waits for the torrent (patch 0037)
   sp.set_int(lt::settings_pack::torrent_connect_boost, 100);
   sp.set_int(lt::settings_pack::peer_timeout, 240);
@@ -744,10 +763,7 @@ LT_API int lt_session_create() {
   sp.set_bool(lt::settings_pack::enable_dht, g_dht_enabled);
   // left empty when DHT is off so nothing resolves the bootstrap hostnames either
   sp.set_str(lt::settings_pack::dht_bootstrap_nodes,
-      g_dht_enabled
-        ? "dht.libtorrent.org:25401,router.bittorrent.com:6881,"
-          "router.utorrent.com:6881,dht.transmissionbt.com:6881"
-        : "");
+      g_dht_enabled ? kDhtBootstrapNodes : "");
   // whatever lt_session_set_rate_limits() was last told, so a stored preference is in force before
   // the first torrent is added rather than a tick later
   sp.set_int(lt::settings_pack::download_rate_limit, g_download_rate_limit);

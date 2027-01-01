@@ -788,3 +788,42 @@ test('a udp socket that has not bound yet is not reported', () => {
   library.$FKN_bind(fd, ADDR_PTR, 16)
   assert.equal(FKN.listeners().length, 1)
 })
+
+test('reserves the requested preferred port on both TCP and UDP when free', async () => {
+  // Probe a currently free port on both UDP and TCP, release it, then ask reserveListenPort for it.
+  const probeUdp = dgramReal.createSocket({ type: 'udp4' })
+  await new Promise((resolve) => probeUdp.bind(0, '0.0.0.0', resolve))
+  const freePort = probeUdp.address().port
+  await new Promise((resolve) => probeUdp.close(resolve))
+
+  const reservation = await reserveListenPort(netReal, dgramReal, 4, freePort)
+  assert.ok(reservation, 'nothing was reserved')
+  try {
+    assert.equal(reservation.port, freePort, 'did not bind the requested free preferred port')
+    assert.equal(reservation.udp.address().port, freePort)
+    assert.equal(reservation.server?.address().port, freePort)
+  } finally {
+    reservation.server?.close()
+    reservation.udp.close()
+  }
+})
+
+test('falls back to an ephemeral port on both TCP and UDP when preferred port is already busy', async () => {
+  const blocker = dgramReal.createSocket({ type: 'udp4' })
+  await new Promise((resolve) => blocker.bind(0, '0.0.0.0', resolve))
+  const busyPort = blocker.address().port
+  try {
+    const reservation = await reserveListenPort(netReal, dgramReal, 4, busyPort)
+    assert.ok(reservation, 'returned null instead of falling back to an ephemeral port')
+    try {
+      assert.notEqual(reservation.port, busyPort, 'reused the occupied port')
+      assert.equal(reservation.udp.address().port, reservation.port)
+      assert.equal(reservation.server?.address().port, reservation.port)
+    } finally {
+      reservation.server?.close()
+      reservation.udp.close()
+    }
+  } finally {
+    await new Promise((resolve) => blocker.close(resolve))
+  }
+})
