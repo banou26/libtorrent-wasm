@@ -1504,7 +1504,8 @@ export class Session {
   addUrlSeed(handle: number, url: string): boolean {
     if (typeof this.mod._lt_torrent_add_url_seed !== 'function') return false
     const m = this.mod
-    const ptr = m.stringToNewUTF8(url.trim())
+    const normalized = url.trim().replace(/^(https?):\/\//i, (scheme) => scheme.toLowerCase())
+    const ptr = m.stringToNewUTF8(normalized)
     try {
       return m._lt_torrent_add_url_seed(handle, ptr) === 0
     } finally {

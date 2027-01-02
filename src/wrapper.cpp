@@ -1226,13 +1226,14 @@ static bool is_valid_url_seed(std::string const& url) {
   if (url.empty()) return false;
   if (std::any_of(url.begin(), url.end(), [](char const c) {
     auto const u = static_cast<unsigned char>(c);
-    return u < 0x20 || u == 0x7f;
+    return u <= 0x20 || u == 0x7f;
   })) return false;
   lt::error_code ec;
   auto [protocol, auth, hostname, port, path] = lt::parse_url_components(url, ec);
   (void)auth;
   (void)path;
-  return !ec && (protocol == "http" || protocol == "https") && !hostname.empty() && port != 0;
+  return !ec && (protocol == "http" || protocol == "https") && !hostname.empty()
+    && (port == -1 || (port >= 1 && port <= 65535));
 }
 
 // The torrent's BEP 19 url seeds, one a line. Reads the torrent directly between ticks because

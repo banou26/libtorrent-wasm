@@ -184,7 +184,7 @@ test('addUrlSeed downloads a torrent over HTTP and persists in resume data', asy
     polling = true
     void session.peers(handle).then((list) => {
       if (list.some((p) => p.connectionType === 1)) sawWebSeedPeer = true
-    }).finally(() => { polling = false })
+    }).catch(() => {}).finally(() => { polling = false })
   }, 50)
   defer(() => clearInterval(watchPeers))
 
@@ -224,7 +224,7 @@ test('addUrlSeed downloads over HTTPS with trusted CA and rejects untrusted cert
   const badHandle = await untrusted.running(untrusted.session.addTorrentFile(fx.meta.torrent, '/dl'))
   assert.equal(untrusted.session.addUrlSeed(badHandle, url), true)
   await waitFor('engine connects to untrusted HTTPS web seed', () => untrustedHost.connects.some((c) => c.address === WEBSEED_IP), 15_000)
-  await waitFor('TLS failure alert posted', () => untrusted.alerts.some((m) => m.includes(WEBSEED_HOST)), 15_000)
+  await waitFor('TLS failure alert posted', () => untrusted.alerts.some((m) => m.includes(WEBSEED_HOST) && /cert|ssl|tls|verify|handshake|ca/i.test(m)), 15_000)
   assert.equal(state.requests.length, 0, 'HTTP request must not be sent over an untrusted certificate')
   assert.equal(untrusted.session.status(badHandle)?.totalDone ?? 0, 0)
 
@@ -256,6 +256,9 @@ test('removeUrlSeed removes the seed and stops reading from it', async (t) => {
   assert.equal(session.removeUrlSeed(handle, url), true)
   await waitFor('url seed removed', () => !session.urlSeeds(handle).includes(url), 10_000)
   await waitForAsync('web seed peer disconnected', async () => (await session.peers(handle)).every((p) => p.connectionType !== 1), 10_000)
+  const requestsAfterDisconnect = state.requests.length
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  assert.equal(state.requests.length, requestsAfterDisconnect, 'removed web seed must stop receiving requests')
 })
 
 test('addUrlSeed rejects invalid URLs and unknown handles', async (t) => {
@@ -267,11 +270,14 @@ test('addUrlSeed rejects invalid URLs and unknown handles', async (t) => {
   assert.equal(session.addUrlSeed(handle, 'ftp://example.test/file'), false)
   assert.equal(session.addUrlSeed(handle, 'javascript:alert(1)'), false)
   assert.equal(session.addUrlSeed(handle, ''), false)
+  assert.equal(session.addUrlSeed(handle, 'http://example.test/a b'), false)
+  assert.equal(session.addUrlSeed(handle, 'http://example.test:0/file'), false)
+  assert.equal(session.addUrlSeed(handle, 'http://example.test:70000/file'), false)
   assert.equal(session.addUrlSeed(handle, 'http://example.test/a\nhttp://example.test/b'), false)
   assert.equal(session.addUrlSeed(99999, 'http://example.test/file'), false)
   assert.equal(session.removeUrlSeed(99999, 'http://example.test/file'), false)
   assert.deepEqual(
-    session.addUrlSeeds(handle, ['http://example.test/ok', 'ftp://example.test/bad']),
+    session.addUrlSeeds(handle, ['HTTP://example.test/ok', 'ftp://example.test/bad']),
     ['ftp://example.test/bad'],
   )
   await waitFor('valid seed accepted', () => session.urlSeeds(handle).includes('http://example.test/ok'))
