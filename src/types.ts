@@ -55,6 +55,9 @@ export interface LtModule {
   _lt_torrent_post_peers(handle: number): number
   _lt_torrent_post_trackers(handle: number): number
   _lt_torrent_add_tracker(handle: number, url: number): number
+  _lt_torrent_url_seeds(handle: number): number
+  _lt_torrent_add_url_seed(handle: number, url: number): number
+  _lt_torrent_remove_url_seed(handle: number, url: number): number
   _lt_torrent_piece_availability(handle: number, out: number, count: number): number
   _lt_session_dht_nodes(): number
   _lt_torrent_infohash(handle: number, out: number): number

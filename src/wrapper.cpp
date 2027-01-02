@@ -1222,6 +1222,54 @@ LT_API char const* lt_torrent_ws_trackers(std::uint32_t id) {
   return out.c_str();
 }
 
+static bool is_valid_url_seed(std::string const& url) {
+  if (url.empty()) return false;
+  if (std::any_of(url.begin(), url.end(), [](char const c) {
+    auto const u = static_cast<unsigned char>(c);
+    return u < 0x20 || u == 0x7f;
+  })) return false;
+  lt::error_code ec;
+  auto [protocol, auth, hostname, port, path] = lt::parse_url_components(url, ec);
+  (void)auth;
+  (void)path;
+  return !ec && (protocol == "http" || protocol == "https") && !hostname.empty() && port != 0;
+}
+
+// The torrent's BEP 19 url seeds, one a line. Reads the torrent directly between ticks because
+// torrent_handle::url_seeds() is a sync_call and would deadlock here. The pointer is good until
+// the next call.
+LT_API char const* lt_torrent_url_seeds(std::uint32_t id) {
+  static std::string out;
+  out.clear();
+  if (!g_session) return out.c_str();
+  auto* h = lookup_handle(id);
+  if (!h || !h->is_valid()) return out.c_str();
+  auto t = h->native_handle();
+  if (!t) return out.c_str();
+  for (auto const& url : t->web_seeds(lt::web_seed_entry::url_seed)) {
+    if (!out.empty()) out += '\n';
+    out += url;
+  }
+  return out.c_str();
+}
+
+// Adds one BEP 19 http or https url seed. -1 for an unknown handle or null url, -2 for an invalid url.
+LT_API int lt_torrent_add_url_seed(std::uint32_t id, char const* url) {
+  if (!g_session || !url) return -1;
+  if (!key_of(id)) return -1;
+  std::string const u = url;
+  if (!is_valid_url_seed(u)) return -2;
+  return on_torrent(id, [u](lt::torrent_handle const& h) { h.add_url_seed(u); });
+}
+
+// Removes one BEP 19 url seed if present. -1 for an unknown handle or null url.
+LT_API int lt_torrent_remove_url_seed(std::uint32_t id, char const* url) {
+  if (!g_session || !url) return -1;
+  if (!key_of(id)) return -1;
+  std::string const u = url;
+  return on_torrent(id, [u](lt::torrent_handle const& h) { h.remove_url_seed(u); });
+}
+
 // 1 when the metadata marks the torrent private (BEP 27), 0 when it does not, -1 while there is no
 // metadata to ask. It reads the torrent itself, which nothing else touches between two ticks:
 // torrent_handle::torrent_file() is a sync_call and would never return.

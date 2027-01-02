@@ -1490,6 +1490,54 @@ export class Session {
   }
 
   /**
+   * The torrent's BEP 19 http and https url seeds, sorted. Read directly between ticks without blocking.
+   */
+  urlSeeds(handle: number): string[] {
+    if (typeof this.mod._lt_torrent_url_seeds !== 'function') return []
+    const list = this.mod.UTF8ToString(this.mod._lt_torrent_url_seeds(handle))
+    return list ? list.split('\n') : []
+  }
+
+  /**
+   * Add one BEP 19 http or https url seed to a live torrent. Returns false on an invalid url or unknown handle.
+   */
+  addUrlSeed(handle: number, url: string): boolean {
+    if (typeof this.mod._lt_torrent_add_url_seed !== 'function') return false
+    const m = this.mod
+    const ptr = m.stringToNewUTF8(url.trim())
+    try {
+      return m._lt_torrent_add_url_seed(handle, ptr) === 0
+    } finally {
+      m._free(ptr)
+    }
+  }
+
+  /**
+   * Add multiple BEP 19 url seeds. Returns the urls that were refused.
+   */
+  addUrlSeeds(handle: number, urls: readonly string[]): string[] {
+    const refused: string[] = []
+    for (const url of urls) {
+      if (!this.addUrlSeed(handle, url)) refused.push(url)
+    }
+    return refused
+  }
+
+  /**
+   * Remove one BEP 19 url seed from a live torrent if present. Returns false for an unknown handle.
+   */
+  removeUrlSeed(handle: number, url: string): boolean {
+    if (typeof this.mod._lt_torrent_remove_url_seed !== 'function') return false
+    const m = this.mod
+    const ptr = m.stringToNewUTF8(url.trim())
+    try {
+      return m._lt_torrent_remove_url_seed(handle, ptr) === 0
+    } finally {
+      m._free(ptr)
+    }
+  }
+
+  /**
    * Whether the torrent's metadata marks it private (BEP 27): its peers are to come from its own
    * trackers and nowhere else. Undefined while the engine has no metadata to ask, which is every
    * magnet until a peer has sent it, and every torrent until its add alert was pumped.
