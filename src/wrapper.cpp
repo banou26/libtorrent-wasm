@@ -463,7 +463,13 @@ void emit_peers(lt::peer_info_alert const* a) {
     str(pi.client);
     u32(static_cast<std::uint32_t>(pi.flags));
     u32(static_cast<std::uint32_t>(pi.source));
-    u32(static_cast<std::uint32_t>(pi.connection_type));
+    // libtorrent 2.x stores connection_type as a bitfield_flag (0_bit=1, 1_bit=2, 2_bit=4),
+    // while PeerInfo.connectionType exposes 0 standard bittorrent, 1 web seed, 2 http seed.
+    std::uint32_t const conn_type =
+      pi.connection_type == lt::peer_info::web_seed ? 1u
+      : pi.connection_type == lt::peer_info::http_seed ? 2u
+      : 0u;
+    u32(conn_type);
     i32(pi.down_speed);
     i32(pi.up_speed);
     i32(pi.payload_down_speed);

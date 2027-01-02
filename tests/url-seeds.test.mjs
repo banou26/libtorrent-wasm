@@ -126,7 +126,7 @@ const PKI = makePki()
 const WEBSEED_HOST = 'webseed.private.test'
 const WEBSEED_IP = '203.0.113.11'
 
-const serveRange = (bytes, state, delayMs = 0) => (req, res) => {
+const serveRange = (bytes, state, delayMs = 0, beforeSend = undefined) => (req, res) => {
   state.requests.push(req.url)
   if (req.socket?.servername !== undefined) state.snis.push(req.socket.servername ?? null)
   const send = () => {
@@ -145,8 +145,12 @@ const serveRange = (bytes, state, delayMs = 0) => (req, res) => {
     })
     res.end(bytes.subarray(from, to + 1))
   }
-  if (delayMs > 0) setTimeout(send, delayMs)
-  else send()
+  const dispatch = () => {
+    if (delayMs > 0) setTimeout(send, delayMs)
+    else send()
+  }
+  if (beforeSend) void Promise.resolve(beforeSend(state.requests.length)).then(dispatch, () => res.destroy())
+  else dispatch()
 }
 
 const waitForAsync = async (what, predicate, timeoutMs = 15_000) => {
@@ -164,7 +168,10 @@ test('addUrlSeed downloads a torrent over HTTP and persists in resume data', asy
   const defer = teardown(t)
   const fx = fixture(defer, 256 * 1024, 64 * 1024)
   const state = { requests: [], snis: [] }
-  const server = http.createServer(serveRange(fx.bytes, state, 120))
+  let releaseFirst
+  const firstGate = new Promise((resolve) => { releaseFirst = resolve })
+  defer(() => releaseFirst())
+  const server = http.createServer(serveRange(fx.bytes, state, 0, (count) => count === 1 ? firstGate : undefined))
   defer(() => { server.closeAllConnections(); server.close() })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   const url = `http://127.0.0.1:${server.address().port}/fixture.bin`
@@ -176,22 +183,17 @@ test('addUrlSeed downloads a torrent over HTTP and persists in resume data', asy
 
   assert.equal(session.addUrlSeed(handle, url), true)
   await waitFor('url seed registered', () => session.urlSeeds(handle).includes(url))
-
-  let sawWebSeedPeer = false
-  let polling = false
-  const watchPeers = setInterval(() => {
-    if (polling || sawWebSeedPeer) return
-    polling = true
-    void session.peers(handle).then((list) => {
-      if (list.some((p) => p.connectionType === 1)) sawWebSeedPeer = true
-    }).catch(() => {}).finally(() => { polling = false })
-  }, 50)
-  defer(() => clearInterval(watchPeers))
+  await waitFor('first HTTP web seed request received', () => state.requests.length >= 1, 10_000)
+  await waitForAsync(
+    'connected peer with connectionType === 1',
+    async () => (await session.peers(handle)).some((p) => p.connectionType === 1),
+    10_000,
+  )
+  releaseFirst()
 
   await waitFor('download completes from HTTP web seed', () => done(session, handle), 15_000)
   assert.equal(sha256File(path.join(dlDir, 'dl', fx.meta.name)), fx.sha256)
   assert.ok(state.requests.length >= 1)
-  assert.equal(sawWebSeedPeer, true, 'expected connected peer with connectionType === 1')
 
   const resume = await session.saveResumeData(handle)
   const dlDir2 = tempDir(defer)
@@ -204,8 +206,9 @@ test('addUrlSeed downloads over HTTPS with trusted CA and rejects untrusted cert
   const defer = teardown(t)
   const fx = fixture(defer, 256 * 1024, 64 * 1024)
   const leaf = PKI.issue(WEBSEED_HOST)
-  const state = { requests: [], snis: [] }
+  const state = { requests: [], snis: [], tlsErrors: [] }
   const server = https.createServer({ cert: leaf.cert, key: leaf.key }, serveRange(fx.bytes, state))
+  server.on('tlsClientError', (err) => state.tlsErrors.push(err.message))
   defer(() => { server.closeAllConnections(); server.close() })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   const url = `https://${WEBSEED_HOST}:${server.address().port}/fixture.bin`
@@ -224,9 +227,26 @@ test('addUrlSeed downloads over HTTPS with trusted CA and rejects untrusted cert
   const badHandle = await untrusted.running(untrusted.session.addTorrentFile(fx.meta.torrent, '/dl'))
   assert.equal(untrusted.session.addUrlSeed(badHandle, url), true)
   await waitFor('engine connects to untrusted HTTPS web seed', () => untrustedHost.connects.some((c) => c.address === WEBSEED_IP), 15_000)
-  await waitFor('TLS failure alert posted', () => untrusted.alerts.some((m) => m.includes(WEBSEED_HOST) && /cert|ssl|tls|verify|handshake|ca/i.test(m)), 15_000)
+  await waitFor('TLS failure alert received by server', () => state.tlsErrors.some((m) => /unknown ca|certificate|alert/i.test(m)), 15_000)
   assert.equal(state.requests.length, 0, 'HTTP request must not be sent over an untrusted certificate')
   assert.equal(untrusted.session.status(badHandle)?.totalDone ?? 0, 0)
+
+  // Next verify hostname mismatch under a trusted CA is rejected before sending any HTTP request.
+  const wrongLeaf = PKI.issue('other.private.test')
+  const wrongState = { requests: [], snis: [], tlsErrors: [] }
+  const wrongServer = https.createServer({ cert: wrongLeaf.cert, key: wrongLeaf.key }, serveRange(fx.bytes, wrongState))
+  wrongServer.on('tlsClientError', (err) => wrongState.tlsErrors.push(err.message))
+  defer(() => { wrongServer.closeAllConnections(); wrongServer.close() })
+  await new Promise((resolve) => wrongServer.listen(0, '127.0.0.1', resolve))
+  const wrongUrl = `https://${WEBSEED_HOST}:${wrongServer.address().port}/fixture.bin`
+  const wrongHost = hostFactory()
+  const wrongEngine = await startEngine(defer, tempDir(defer), { host: wrongHost, extraCaPem: PKI.caPem })
+  const wrongHandle = await wrongEngine.running(wrongEngine.session.addTorrentFile(fx.meta.torrent, '/dl'))
+  assert.equal(wrongEngine.session.addUrlSeed(wrongHandle, wrongUrl), true)
+  await waitFor('engine connects to mismatched-hostname HTTPS web seed', () => wrongHost.connects.some((c) => c.address === WEBSEED_IP), 15_000)
+  await waitFor('hostname mismatch TLS alert received by server', () => wrongState.tlsErrors.length >= 1, 15_000)
+  assert.equal(wrongState.requests.length, 0, 'HTTP request must not be sent when cert hostname does not match')
+  assert.equal(wrongEngine.session.status(wrongHandle)?.totalDone ?? 0, 0)
 
   // Now verify trusted CA completes the download end-to-end with SNI.
   const trustedDir = tempDir(defer)

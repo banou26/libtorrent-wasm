@@ -114,6 +114,7 @@ test('an inbound peer shows up in the peer list, named and attributed', async (t
   // inbound peer indistinguishable from one we found on a tracker.
   assert.equal(peer.flags & PEER_FLAG.localConnection, 0, 'an inbound peer was flagged as outgoing')
   assert.ok(peer.source & PEER_SOURCE.incoming, `source ${peer.source} does not include incoming`)
+  assert.equal(peer.connectionType, 0, 'standard BitTorrent peer must report connectionType 0')
 
   // every numeric field decoded as a number rather than as NaN or undefined, which is what a
   // one-field offset error in the decoder looks like
